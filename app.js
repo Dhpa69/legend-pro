@@ -20,8 +20,9 @@
     for (let w = Math.max(1, Math.min(cur, 18) - 1); w <= Math.min(cur, 17); w++) ws.push(w);
     return ws;
   }
+  function setBusy(on) { const b = $('#refresh'); if (!b) return; b.classList.toggle('busy', on); b.disabled = on; b.setAttribute('aria-busy', on ? 'true' : 'false'); const l = b.querySelector('.rl'); if (l) l.textContent = on ? 'Refreshing…' : 'Refresh'; }
   async function load(first) {
-    if (loading) return; loading = true;
+    if (loading) return; loading = true; setBusy(true);
     try {
       data.state = await j('/state/nfl');
       const jobs = [];
@@ -31,8 +32,8 @@
           jobs.push(j(`/league/${L.id}/users`).then((x) => (d.users = x)));
         }
         jobs.push(j(`/league/${L.id}/rosters`).then((x) => (d.rosters = x)));
-        if (first) jobs.push(j(`/league/${L.id}`).then((x) => (d.league = x)));
-        for (const w of weeksToFetch(first || !Object.keys(d.matchups).length)) jobs.push(j(`/league/${L.id}/matchups/${w}`).then((x) => (d.matchups[w] = x || [])));
+        jobs.push(j(`/league/${L.id}`).then((x) => (d.league = x)));
+        for (let w = 1; w <= 17; w++) jobs.push(j(`/league/${L.id}/matchups/${w}`).then((x) => (d.matchups[w] = x || [])));
       }
       const res = await Promise.allSettled(jobs);
       const failed = res.filter((r) => r.status === 'rejected').length;
@@ -40,12 +41,12 @@
       if (viewWeek == null) viewWeek = Math.min(Math.max(C.week, 1), 17);
       lastOk = new Date();
       $('#err').hidden = !failed;
-      if (failed) $('#err').textContent = `Couldn't reach Sleeper for ${failed} request(s). Showing the last good data, retrying in 60 seconds.`;
+      if (failed) $('#err').textContent = `Couldn't reach Sleeper for ${failed} request(s). Showing the last good data, tap Refresh to try again.`;
       render();
     } catch (e) {
       $('#err').hidden = false;
-      $('#err').textContent = "Couldn't reach Sleeper. " + (C ? 'Showing the last good data, ' : '') + 'retrying in 60 seconds.';
-    } finally { loading = false; }
+      $('#err').textContent = "Couldn't reach Sleeper. " + (C ? 'Showing the last good data, ' : '') + 'tap Refresh to try again.';
+    } finally { loading = false; setBusy(false); }
   }
 
   function roundOfWeek(w) { return w <= 13 ? (w === 13 ? 'Regular season finale' : 'Regular season') : (B.ROUND_NAMES[w] || 'Season complete'); }
@@ -111,7 +112,7 @@
       Object.keys(groups).sort((a, b) => a - b).forEach((id) => {
         const [x, y] = groups[id]; if (!y) return;
         const a = C.teams[B.key(L.id, x.roster_id)], b = C.teams[B.key(L.id, y.roster_id)];
-        const g = { a, b, week: w, status: st, sa: B.ptsOf(x), sb: B.ptsOf(y) };
+        const g = { a, b, week: w, status: st, sa: a ? B.weekScore(data, a, w) : B.ptsOf(x), sb: b ? B.weekScore(data, b, w) : B.ptsOf(y) };
         if (st === 'final') { g.winner = g.sa > g.sb ? a : g.sb > g.sa ? b : null; }
         h += gameCard(g, '');
       });
@@ -127,13 +128,14 @@
       const rows = C.byDiv[L.id] || [];
       h += `<div class="card"><h3><span class="dot" style="background:${L.color}"></span>${esc(L.name)}</h3><table><tr><th>#</th><th>Team</th><th>W-L${rows.some((r) => r.t) ? '-T' : ''}</th><th>PF</th><th>PA</th></tr>`;
       rows.forEach((r) => {
-        h += `<tr class="${r.seed ? 'q' : 'out'}${r.rank === 5 ? ' cut' : ''} clickable" data-team="${esc(r.team.key)}" data-week="${Math.min(C.week, 17)}"><td class="rk">${r.rank}</td><td class="tm"><span class="tn">${esc(r.team.teamName)}${r.seed ? '<span class="badge">Q</span>' : ''}</span><span class="on_">${esc(r.team.owner)}</span></td><td>${r.w}-${r.l}${r.t ? '-' + r.t : ''}</td><td>${fmt(r.pf)}</td><td>${fmt(r.pa)}</td></tr>`;
+        h += `<tr class="${r.seed ? 'q' : 'out'}${r.rank === 5 ? ' cut' : ''} clickable" data-team="${esc(r.team.key)}" data-week="${lastScoredWeek()}"><td class="rk">${r.rank}</td><td class="tm"><span class="tn"><span class="tnm">${esc(r.team.teamName)}</span>${r.seed ? '<span class="badge">Q</span>' : ''}</span><span class="on_">${esc(r.team.owner)}</span></td><td class="rec">${r.w}-${r.l}${r.t ? '-' + r.t : ''}</td><td class="num">${fmt(r.pf)}</td><td class="num">${fmt(r.pa)}</td></tr>`;
       });
       h += '</table></div>';
     }
     return h + '</div>';
   }
 
+  function lastScoredWeek() { let w = Math.min(C.week, 17); while (w > 1 && B.weekStatus(data, w) === 'upcoming') w--; return w; }
   function openTeam(k, w) {
     const t = C.teams[k]; if (!t) return;
     w = Math.min(Math.max(Number(w) || 1, 1), 17);
@@ -147,10 +149,15 @@
       h += `<p class="muted">Week ${w} has not started. Roster:</p>`;
       h += (t.players || []).map((id) => `<div class="pl"><span class="nm">${nm(id)}</span></div>`).join('');
     } else {
-      const pp = e.players_points || {}, starters = e.starters || [], sp = e.starters_points || [];
-      h += `<p><span class="sc" style="font-size:30px">${fmt(B.ptsOf(e))}</span> <span class="muted small">${st === 'live' ? '● live' : 'final'} · best-ball lineup picked automatically by Sleeper</span></p>`;
-      h += starters.map((id, i) => `<div class="pl"><span class="pos">${esc(slots[i] || '')}</span><span class="nm">${id === '0' ? '<i class="muted">Empty</i>' : nm(id)}</span><span class="pp">${fmt(sp[i] != null ? sp[i] : pp[id] || 0)}</span></div>`).join('');
-      const bench = (e.players || []).filter((id) => !starters.includes(id)).sort((a, b) => (pp[b] || 0) - (pp[a] || 0));
+      const pp = e.players_points || {};
+      const o = B.optimalFor(data, t, e);
+      let starters, bench;
+      if (o) { starters = o.slots.map((x) => [x.slot, x.id, x.pts]); bench = o.bench.map((p) => p.id); }
+      else { const st0 = e.starters || [], sp0 = e.starters_points || []; starters = st0.map((id, i) => [slots[i] || '', id, sp0[i] != null ? sp0[i] : pp[id] || 0]); bench = (e.players || []).filter((id) => !st0.includes(id)); }
+      bench.sort((a, b) => (pp[b] || 0) - (pp[a] || 0));
+      const total = B.weekScore(data, t, w);
+      h += `<p><span class="sc" style="font-size:30px">${fmt(total)}</span> <span class="muted small">${st === 'live' ? '● live' : 'final'} · ${o ? 'optimal best-ball lineup, computed from player points' : 'best-ball lineup from Sleeper'}</span></p>`;
+      h += starters.map(([slot, id, p]) => `<div class="pl"><span class="pos">${esc(slot)}</span><span class="nm">${!id || id === '0' ? '<i class="muted">Empty</i>' : nm(id)}</span><span class="pp">${id && id !== '0' ? fmt(p) : ''}</span></div>`).join('');
       if (bench.length) h += `<div class="muted small" style="margin:12px 0 4px">BENCH (not counted)</div>` + bench.map((id) => `<div class="pl bn"><span class="pos">BN</span><span class="nm">${nm(id)}</span><span class="pp">${fmt(pp[id] || 0)}</span></div>`).join('');
     }
     $('#sheetbody').innerHTML = h; $('#sheet').hidden = false;
@@ -185,7 +192,7 @@
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && lastOk && Date.now() - lastOk > 55000) load(false); });
 
   readHash();
-  fetch('players.json').then((r) => r.json()).then((p) => { players = p; render(); }).catch(() => {});
+  fetch('players.json').then((r) => r.json()).then((p) => { players = p; window.BBL_PLAYERS = p; if (C) C = B.compute(data); render(); }).catch(() => {});
   load(true).then(() => { if (!location.hash && C && C.week < 14) tab = 'standings'; render(); });
   startTimer();
 })();

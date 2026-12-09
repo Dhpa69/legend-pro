@@ -38,7 +38,26 @@
     if (!ms) return null;
     return ms.find((m) => m.roster_id === team.rosterId) || null;
   }
-  function weekScore(data, team, w) { return ptsOf(weekEntry(data, team, w)); }
+  // Team score for a week = computed optimal best-ball lineup (from players_points + roster_positions).
+  // Falls back to Sleeper's team points only if player points or player positions are missing.
+  function weekScore(data, team, w) {
+    const e = weekEntry(data, team, w);
+    if (e == null) return 0;
+    const o = optimalFor(data, team, e);
+    return o && e.custom_points == null ? o.total : ptsOf(e);
+  }
+  function posOf(id) { const p = (root.BBL_PLAYERS || {})[id]; return p && p[1] ? String(p[1]).split('/').filter(Boolean) : []; }
+  function optimalFor(data, team, e) {
+    if (!e || !(e.players || []).length || !e.players_points) return null;
+    const lg = data.leagues[team.leagueId] && data.leagues[team.leagueId].league;
+    if (!lg || !lg.roster_positions) return null;
+    if (e.players.some((id) => !posOf(id).length)) {
+      // positions unknown: fall back to the positions Sleeper used in its own lineup (starters only)
+      const sp = {}; (e.starters || []).forEach((id) => (sp[id] = 1));
+      if (e.players.some((id) => !posOf(id).length && !sp[id])) return null;
+    }
+    return root.BBL.optimalLineup(e, lg.roster_positions, posOf);
+  }
 
   function currentWeek(state) {
     if (!state) return 1;
@@ -165,6 +184,51 @@
     return { teams, byDiv, bracket: br, week: currentWeek(data.state) };
   }
 
-  root.BBL = { LEAGUES, REG_LAST, ROUND_NAMES, ELITE_RESEED_INCLUDE_WEEK14, compute, weekStatus, weekEntry, weekScore, currentWeek, ptsOf, key };
+  root.BBL = { optimalFor, LEAGUES, REG_LAST, ROUND_NAMES, ELITE_RESEED_INCLUDE_WEEK14, compute, weekStatus, weekEntry, weekScore, currentWeek, ptsOf, key };
   if (typeof module !== 'undefined') module.exports = root.BBL;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* ---- Optimal best-ball lineup ---- */
+(function (root) {
+  const B = root.BBL;
+  const SLOT_ELIG = {
+    QB: ['QB'], RB: ['RB'], WR: ['WR'], TE: ['TE'], K: ['K'], DEF: ['DEF'],
+    FLEX: ['RB', 'WR', 'TE'], WRRB_FLEX: ['RB', 'WR'], REC_FLEX: ['WR', 'TE'],
+    SUPER_FLEX: ['QB', 'RB', 'WR', 'TE'], IDP_FLEX: ['DL', 'LB', 'DB'], DL: ['DL', 'DE', 'DT'], LB: ['LB'], DB: ['DB', 'CB', 'S'],
+  };
+  const BENCH = ['BN', 'IR', 'TAXI'];
+  // player positions: array like ['RB'] (fantasy_positions)
+  function eligible(slot, positions) { const ok = SLOT_ELIG[slot] || [slot]; return positions.some((p) => ok.includes(p)); }
+
+  // Max-weight assignment of players to slots via min-cost max-flow (successive shortest paths). Exact optimum.
+  function optimalLineup(entry, rosterPositions, posOf) {
+    const slots = (rosterPositions || []).filter((s) => !BENCH.includes(s));
+    const ids = (entry && entry.players) || [];
+    const pp = (entry && entry.players_points) || {};
+    const players = ids.map((id) => ({ id, pts: Number(pp[id] || 0), pos: posOf(id) || [] }));
+    const n = players.length, S = slots.length;
+    // nodes: 0 = src, 1..n players, n+1..n+S slots, n+S+1 sink
+    const N = n + S + 2, src = 0, sink = N - 1;
+    const g = Array.from({ length: N }, () => []);
+    const add = (u, v, cap, cost) => { g[u].push({ v, cap, cost, rev: g[v].length }); g[v].push({ v: u, cap: 0, cost: -cost, rev: g[u].length - 1 }); };
+    for (let i = 0; i < n; i++) add(src, 1 + i, 1, 0);
+    for (let s = 0; s < S; s++) add(1 + n + s, sink, 1, 0);
+    for (let i = 0; i < n; i++) for (let s = 0; s < S; s++) if (eligible(slots[s], players[i].pos)) add(1 + i, 1 + n + s, 1, -players[i].pts);
+    for (let it = 0; it < S; it++) {
+      const dist = Array(N).fill(Infinity), inq = Array(N).fill(false), pe = Array(N).fill(null), pv = Array(N).fill(-1);
+      dist[src] = 0; const q = [src]; inq[src] = true;
+      while (q.length) {
+        const u = q.shift(); inq[u] = false;
+        g[u].forEach((e, ei) => { if (e.cap > 0 && dist[u] + e.cost < dist[e.v] - 1e-9) { dist[e.v] = dist[u] + e.cost; pe[e.v] = ei; pv[e.v] = u; if (!inq[e.v]) { inq[e.v] = true; q.push(e.v); } } });
+      }
+      if (!isFinite(dist[sink])) break;
+      for (let v = sink; v !== src; v = pv[v]) { const e = g[pv[v]][pe[v]]; e.cap--; g[v][e.rev].cap++; }
+    }
+    const slotPlayer = Array(S).fill(null);
+    for (let i = 0; i < n; i++) g[1 + i].forEach((e) => { if (e.v >= 1 + n && e.v <= n + S && e.cap === 0) slotPlayer[e.v - 1 - n] = players[i]; });
+    const used = new Set(slotPlayer.filter(Boolean).map((p) => p.id));
+    const total = Math.round(slotPlayer.reduce((a, p) => a + (p ? p.pts : 0), 0) * 100) / 100;
+    return { slots: slots.map((s, i) => ({ slot: s, id: slotPlayer[i] ? slotPlayer[i].id : null, pts: slotPlayer[i] ? slotPlayer[i].pts : null })), bench: players.filter((p) => !used.has(p.id)).sort((a, b) => b.pts - a.pts), total };
+  }
+  root.BBL.optimalLineup = optimalLineup; root.BBL.SLOT_ELIG = SLOT_ELIG;
 })(typeof window !== 'undefined' ? window : globalThis);
