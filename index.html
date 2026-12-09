@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Big Beautiful League · Legend Pro</title>
+<meta name="description" content="Big Beautiful League: live best-ball scoring, standings and playoff bracket from Sleeper.">
+<meta name="theme-color" content="#0a0a0a">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="Big Beautiful League · Legend Pro">
+<meta property="og:description" content="Live scoring, standings and the BBL playoff bracket.">
+<meta property="og:image" content="og.jpg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="BBL · Legend Pro">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="eyebrow" id="eyebrow">2026 SEASON</div>
+    <a class="back" href="https://ocean-giant-shale-eagle.grok.me/" rel="noopener">Legend Pro app ↗</a>
+  </header>
+  <h1 class="title">Legend Pro</h1>
+  <div class="sub">BIG BEAUTIFUL LEAGUE</div>
+  <p class="lede" id="roundline">24 teams · 3 divisions · best ball. Live from Sleeper.</p>
+  <nav class="seg" role="tablist">
+    <button data-tab="bracket" role="tab">Bracket</button>
+    <button data-tab="matchups" role="tab">Matchups</button>
+    <button data-tab="standings" role="tab">Standings</button>
+  </nav>
+  <div class="bar">
+    <span id="live" class="livepill" hidden><i></i>LIVE</span>
+    <span id="updated" class="muted small">Loading…</span>
+    <button id="refresh" class="iconbtn" aria-label="Refresh" title="Refresh">↻</button>
+  </div>
+  <div id="err" class="err" hidden></div>
+  <main id="view"><div class="card skel"></div><div class="card skel"></div></main>
+  <footer class="muted small foot">Scores from the public Sleeper API, refreshed every 60 seconds. Week 14 division playoffs (1v4, 2v3) → Week 15 Elite Six (reseeded by total points for; seeds 1–2 bye) → Week 16 Final Four → Week 17 Super Bowl &amp; Bronze Bowl. Playoff ties go to the higher seed.</footer>
+</div>
+<div id="sheet" class="sheet" hidden><div class="sheet-in"><button class="iconbtn close" id="sheetclose" aria-label="Close">✕</button><div id="sheetbody"></div></div></div>
+<script src="bbl-core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

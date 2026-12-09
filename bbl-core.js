@@ -1,0 +1,170 @@
+/* Big Beautiful League rules engine. Pure functions, no DOM. */
+(function (root) {
+  const LEAGUES = [
+    { id: '1386155884580712448', name: 'Pigskin Prophets', short: 'PP', color: '#f89050' },
+    { id: '1386155826900664320', name: 'Gridiron Gurus', short: 'GG', color: '#4ade80' },
+    { id: '1386155699444129792', name: 'Blitzed Buddhas', short: 'BB', color: '#60a5fa' },
+  ];
+  const REG_LAST = 13;
+  const ELITE_RESEED_INCLUDE_WEEK14 = true; // Elite Six reseed PF = weeks 1-13 PF + week 14 score
+  const ROUND_NAMES = { 14: 'Division Playoffs', 15: 'Elite Six', 16: 'Final Four', 17: 'Super Bowl & Bronze Bowl' };
+
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const ptsOf = (m) => (m == null ? 0 : (m.custom_points != null ? m.custom_points : (m.points || 0)));
+  const key = (lid, rid) => lid + ':' + rid;
+
+  // data = { state, leagues: { [lid]: { users, rosters, league, matchups: { [week]: [...] } } } }
+  function buildTeams(data) {
+    const teams = {};
+    for (const L of LEAGUES) {
+      const d = data.leagues[L.id];
+      if (!d) continue;
+      const users = {};
+      (d.users || []).forEach((u) => (users[u.user_id] = u));
+      (d.rosters || []).forEach((r) => {
+        const u = users[r.owner_id] || {};
+        const owner = u.display_name || 'Open team';
+        teams[key(L.id, r.roster_id)] = {
+          key: key(L.id, r.roster_id), leagueId: L.id, rosterId: r.roster_id, division: L.name, divShort: L.short, color: L.color,
+          owner, teamName: (u.metadata && u.metadata.team_name) || owner, avatar: u.avatar || null, players: r.players || [],
+        };
+      });
+    }
+    return teams;
+  }
+
+  function weekEntry(data, team, w) {
+    const ms = data.leagues[team.leagueId] && data.leagues[team.leagueId].matchups[w];
+    if (!ms) return null;
+    return ms.find((m) => m.roster_id === team.rosterId) || null;
+  }
+  function weekScore(data, team, w) { return ptsOf(weekEntry(data, team, w)); }
+
+  function currentWeek(state) {
+    if (!state) return 1;
+    if (String(state.season) !== '2026' || state.season_type === 'off') return 99; // season over
+    if (state.season_type === 'post') return 99;
+    return Number(state.week) || 1;
+  }
+  // 'final' | 'live' | 'upcoming'
+  function weekStatus(data, w) {
+    const cur = currentWeek(data.state);
+    if (w < cur) return 'final';
+    if (w > cur) return 'upcoming';
+    let any = false;
+    for (const L of LEAGUES) {
+      const ms = data.leagues[L.id] && data.leagues[L.id].matchups[w];
+      if (ms && ms.some((m) => ptsOf(m) !== 0)) any = true;
+    }
+    return any ? 'live' : 'upcoming';
+  }
+
+  function standings(data, teams) {
+    const rec = {};
+    Object.values(teams).forEach((t) => (rec[t.key] = { team: t, w: 0, l: 0, t: 0, pf: 0, pa: 0, gp: 0 }));
+    for (const L of LEAGUES) {
+      const d = data.leagues[L.id];
+      if (!d) continue;
+      for (let w = 1; w <= REG_LAST; w++) {
+        if (weekStatus(data, w) === 'upcoming') continue;
+        const ms = d.matchups[w] || [];
+        const groups = {};
+        ms.forEach((m) => { if (m.matchup_id != null) (groups[m.matchup_id] = groups[m.matchup_id] || []).push(m); });
+        Object.values(groups).forEach((g) => {
+          if (g.length !== 2) return;
+          const [a, b] = g, A = rec[key(L.id, a.roster_id)], B = rec[key(L.id, b.roster_id)];
+          if (!A || !B) return;
+          const pa = ptsOf(a), pb = ptsOf(b);
+          A.pf += pa; A.pa += pb; B.pf += pb; B.pa += pa; A.gp++; B.gp++;
+          if (weekStatus(data, w) !== 'final') return; // live week counts points, not result
+          if (pa > pb) { A.w++; B.l++; } else if (pb > pa) { B.w++; A.l++; } else { A.t++; B.t++; }
+        });
+      }
+    }
+    const byDiv = {};
+    for (const L of LEAGUES) {
+      const rows = Object.values(rec).filter((r) => r.team.leagueId === L.id);
+      rows.forEach((r) => { r.pf = r2(r.pf); r.pa = r2(r.pa); });
+      rows.sort((x, y) => {
+        const gx = x.w + x.l + x.t || 1, gy = y.w + y.l + y.t || 1;
+        const px = (x.w + 0.5 * x.t) / gx, py = (y.w + 0.5 * y.t) / gy;
+        return py - px || y.pf - x.pf || y.pa - x.pa;
+      });
+      rows.forEach((r, i) => { r.rank = i + 1; r.seed = i < 4 ? i + 1 : null; r.team.divSeed = r.seed; r.team.record = r; });
+      byDiv[L.id] = rows;
+    }
+    return byDiv;
+  }
+
+  // a game between two slots; hi = higher seed side ('a'), wins ties
+  function game(data, id, week, a, b, labelA, labelB) {
+    const st = weekStatus(data, week);
+    const g = { id, week, a, b, labelA, labelB, status: st, sa: null, sb: null, winner: null, loser: null };
+    if (a && b && st !== 'upcoming') {
+      g.sa = r2(weekScore(data, a, week)); g.sb = r2(weekScore(data, b, week));
+      if (st === 'final') {
+        const aWins = g.sa >= g.sb; // tie -> higher seed (a)
+        g.winner = aWins ? a : b; g.loser = aWins ? b : a; g.tieBreak = g.sa === g.sb;
+      }
+    }
+    return g;
+  }
+
+  function bracket(data, teams, byDiv) {
+    const out = { rounds: {}, elite: null, champion: null };
+    const r14 = [];
+    for (const L of LEAGUES) {
+      const rows = byDiv[L.id] || [];
+      const s = (n) => (rows[n - 1] ? rows[n - 1].team : null);
+      const regFinal = weekStatus(data, REG_LAST) === 'final';
+      r14.push(game(data, L.short + '-1v4', 14, regFinal ? s(1) : null, regFinal ? s(4) : null, L.name + ' #1', L.name + ' #4'));
+      r14.push(game(data, L.short + '-2v3', 14, regFinal ? s(2) : null, regFinal ? s(3) : null, L.name + ' #2', L.name + ' #3'));
+      r14[r14.length - 1].division = r14[r14.length - 2].division = L.name;
+    }
+    out.rounds[14] = r14;
+    const r14done = r14.every((g) => g.winner);
+    let E = null;
+    if (r14done) {
+      E = r14.map((g) => g.winner).map((t) => ({ team: t, cumPF: r2(t.record.pf + (ELITE_RESEED_INCLUDE_WEEK14 ? weekScore(data, t, 14) : 0)) }));
+      E.sort((x, y) => y.cumPF - x.cumPF || x.team.divSeed - y.team.divSeed || y.team.record.pf - x.team.record.pf);
+      E.forEach((e, i) => { e.seed = i + 1; e.team.eliteSeed = i + 1; e.team.cumPF = e.cumPF; });
+      out.elite = E;
+    }
+    const es = (n) => (E ? E[n - 1].team : null);
+    const r15 = [game(data, 'E-3v6', 15, es(3), es(6), 'Elite #3', 'Elite #6'), game(data, 'E-4v5', 15, es(4), es(5), 'Elite #4', 'Elite #5')];
+    out.byes = [es(1), es(2)];
+    out.rounds[15] = r15;
+    let r16;
+    if (r15.every((g) => g.winner)) {
+      const surv = r15.map((g) => g.winner).sort((x, y) => x.eliteSeed - y.eliteSeed);
+      r16 = [game(data, 'F4-A', 16, es(1), surv[1], 'Elite #1', 'Lowest surviving seed'), game(data, 'F4-B', 16, es(2), surv[0], 'Elite #2', 'Other survivor')];
+    } else {
+      r16 = [game(data, 'F4-A', 16, null, null, 'Elite #1', 'Lowest surviving seed'), game(data, 'F4-B', 16, null, null, 'Elite #2', 'Other survivor')];
+    }
+    out.rounds[16] = r16;
+    let sb, bb;
+    if (r16.every((g) => g.winner)) {
+      const ws = r16.map((g) => g.winner).sort((x, y) => x.eliteSeed - y.eliteSeed);
+      const ls = r16.map((g) => g.loser).sort((x, y) => x.eliteSeed - y.eliteSeed);
+      sb = game(data, 'SB', 17, ws[0], ws[1], 'Final Four winner', 'Final Four winner');
+      bb = game(data, 'BB', 17, ls[0], ls[1], 'Final Four loser', 'Final Four loser');
+    } else {
+      sb = game(data, 'SB', 17, null, null, 'Final Four winner', 'Final Four winner');
+      bb = game(data, 'BB', 17, null, null, 'Final Four loser', 'Final Four loser');
+    }
+    sb.title = 'Super Bowl'; bb.title = 'Bronze Bowl';
+    out.rounds[17] = [sb, bb];
+    if (sb.winner) out.places = [sb.winner, sb.loser, bb.winner, bb.loser];
+    return out;
+  }
+
+  function compute(data) {
+    const teams = buildTeams(data);
+    const byDiv = standings(data, teams);
+    const br = bracket(data, teams, byDiv);
+    return { teams, byDiv, bracket: br, week: currentWeek(data.state) };
+  }
+
+  root.BBL = { LEAGUES, REG_LAST, ROUND_NAMES, ELITE_RESEED_INCLUDE_WEEK14, compute, weekStatus, weekEntry, weekScore, currentWeek, ptsOf, key };
+  if (typeof module !== 'undefined') module.exports = root.BBL;
+})(typeof window !== 'undefined' ? window : globalThis);
