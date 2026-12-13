@@ -1,20 +1,13 @@
-"""Rebuild players.json: a slim name map for players on the three BBL rosters (keeps the 14 MB Sleeper file off phones)."""
+"""Rebuild players.json: a slim name/position map of every fantasy-relevant NFL player (~90 KB gzipped),
+so newly added players are never missing. Keeps Sleeper's 14 MB players file off phones."""
 import json, urllib.request
-L = ['1386155884580712448', '1386155826900664320', '1386155699444129792']
-get = lambda p: json.load(urllib.request.urlopen('https://api.sleeper.app/v1' + p))
-ids = set()
-for l in L:
-    for w in range(1, 18):
-        for m in get(f'/league/{l}/matchups/{w}'): ids |= set(m.get('players') or [])
-    for r in get(f'/league/{l}/rosters'): ids |= set(r.get('players') or [])
-P = get('/players/nfl')
-try: out = json.load(open('players.json'))
-except Exception: out = {}
-for i in ids:
-    p = P.get(i)
-    if not p: out.setdefault(i, [i + ' D/ST' if i.isalpha() else i, 'DEF' if i.isalpha() else '?', i if i.isalpha() else '']); continue
-    fps = p.get('fantasy_positions') or []
-    pos = '/'.join(fps) if fps else (p.get('position') or '')
-    out[i] = [f"{p.get('first_name','')} {p.get('last_name','')}".strip(), pos, p.get('team') or (i if pos == 'DEF' else 'FA')]
+P = json.load(urllib.request.urlopen('https://api.sleeper.app/v1/players/nfl'))
+out = {}
+for k, p in P.items():
+    fp = p.get('fantasy_positions') or ([p['position']] if p.get('position') else [])
+    if not fp or not set(fp) & {'QB', 'RB', 'WR', 'TE', 'K', 'DEF', 'DL', 'LB', 'DB'}: continue
+    if not p.get('team') and 'DEF' not in fp and not p.get('active'): continue
+    nm = p.get('full_name') or f"{p.get('first_name','')} {p.get('last_name','')}".strip()
+    out[k] = [nm, '/'.join(fp), p.get('team') or (k if 'DEF' in fp else 'FA')]
 json.dump(dict(sorted(out.items())), open('players.json', 'w'), separators=(',', ':'))
 print(len(out), 'players')

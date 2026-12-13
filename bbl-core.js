@@ -44,19 +44,22 @@
     const e = weekEntry(data, team, w);
     if (e == null) return 0;
     const o = optimalFor(data, team, e);
-    return o && e.custom_points == null ? o.total : ptsOf(e);
+    return o ? o.total : ptsOf(e);
   }
   function posOf(id) { const p = (root.BBL_PLAYERS || {})[id]; return p && p[1] ? String(p[1]).split('/').filter(Boolean) : []; }
   function optimalFor(data, team, e) {
     if (!e || !(e.players || []).length || !e.players_points) return null;
     const lg = data.leagues[team.leagueId] && data.leagues[team.leagueId].league;
     if (!lg || !lg.roster_positions) return null;
-    if (e.players.some((id) => !posOf(id).length)) {
-      // positions unknown: fall back to the positions Sleeper used in its own lineup (starters only)
-      const sp = {}; (e.starters || []).forEach((id) => (sp[id] = 1));
-      if (e.players.some((id) => !posOf(id).length && !sp[id])) return null;
-    }
-    return root.BBL.optimalLineup(e, lg.roster_positions, posOf);
+    // Unknown position: if Sleeper started him, he is eligible for the slot Sleeper put him in; otherwise leave him out.
+    // Never fall back to Sleeper's starters just because one player is unknown.
+    const slots = lg.roster_positions.filter((x) => !['BN', 'IR', 'TAXI'].includes(x));
+    const posFn = (id) => {
+      const p = posOf(id); if (p.length) return p;
+      const i = (e.starters || []).indexOf(id);
+      return i >= 0 && slots[i] ? (slots[i] === 'SUPER_FLEX' ? ['QB'] : slots[i] === 'FLEX' || slots[i] === 'WRRB_FLEX' || slots[i] === 'REC_FLEX' ? ['WR'] : [slots[i]]) : [];
+    };
+    return root.BBL.optimalLineup(e, lg.roster_positions, posFn);
   }
 
   function currentWeek(state) {
