@@ -42,6 +42,7 @@
       lastOk = new Date();
       $('#err').hidden = !failed;
       if (failed) $('#err').textContent = `Couldn't reach Sleeper for ${failed} request(s). Showing the last good data, tap Refresh to try again.`;
+      if (MV) { const w = MV.week; B.MV.loadWeek(w).then(() => { if (MV) render(); }); }
       render();
     } catch (e) {
       $('#err').hidden = false;
@@ -163,9 +164,162 @@
     $('#sheetbody').innerHTML = h; $('#sheet').hidden = false;
   }
 
+  // ---------- Sleeper-style matchup detail view ----------
+  let MV = null; // { week, a, b, title }
+  const mvOpenBench = { a: false, b: false };
+  const f2 = (n) => (n == null ? '' : Number(n).toFixed(2));
+  const pinfo = (id) => players[id] || [id, '', ''];
+  function shortName(id) {
+    const p = pinfo(id); const nm = p[0] || id;
+    if (p[1] === 'DEF' || /^[A-Z]{2,3}$/.test(id)) return nm.toUpperCase();
+    const parts = nm.split(' ');
+    if (parts.length < 2) return nm.toUpperCase();
+    return (parts[0][0] + '. ' + parts.slice(1).join(' ')).toUpperCase();
+  }
+  function posColor(pos) { return ({ QB: '#e879c7', RB: '#2dd4bf', WR: '#fb923c', TE: '#a78bfa', K: '#facc15', DEF: '#94a3b8' })[pos] || '#a3a3a3'; }
+  function injTag(week, id) {
+    const s = B.MV.injury(week, id); if (!s) return '';
+    const ab = { Questionable: 'Q', Doubtful: 'D', Out: 'O', IR: 'IR', PUP: 'PUP', Sus: 'SUS', NA: 'NA' }[s] || s[0];
+    return `<span class="inj">${esc(ab)}</span>`;
+  }
+  function gameLine(week, id) {
+    const g = B.MV.X.games[week]; const team = B.MV.norm(pinfo(id)[2] || id);
+    if (!g) return { txt: '', state: 'unknown' };
+    const gi = g[team];
+    if (!gi) return { txt: '', state: 'unknown' };
+    if (gi.bye) return { txt: 'Bye', state: 'bye' };
+    const home = gi.home === team; const opp = home ? gi.away : gi.home;
+    const at = home ? 'vs ' : '@ ';
+    if (gi.state === 'post') {
+      const mine = home ? gi.hs : gi.as, theirs = home ? gi.as : gi.hs;
+      const r = mine > theirs ? 'W' : mine < theirs ? 'L' : 'T';
+      const ot = gi.ot ? '/OT' : '';
+      return { txt: `Final${ot} (${r}) ${mine}-${theirs} ${at}${opp}`, state: 'post' };
+    }
+    if (gi.state === 'in') {
+      const q = gi.period > 4 ? 'OT' : 'Q' + gi.period;
+      return { txt: `${q}, ${gi.clock} ${gi.as}-${gi.hs} ${gi.away} @ ${gi.home}`, state: 'in' };
+    }
+    const d = new Date(gi.date);
+    return { txt: d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ` ${at}${opp}`, state: 'pre' };
+  }
+  function scoringOf(team) { const lg = data.leagues[team.leagueId].league; return lg && lg.scoring_settings; }
+
+  function lineupOf(team, week) {
+    const e = B.weekEntry(data, team, week);
+    const o = e ? B.optimalFor(data, team, e) : null;
+    return { e, o };
+  }
+  function projTotal(team, week, o) {
+    if (!o || !B.MV.X.proj[week]) return null;
+    let s = 0; for (const sl of o.slots) { if (!sl.id) continue; const p = B.MV.projPts(week, sl.id, scoringOf(team)); if (p == null) return null; s += p; }
+    return Math.round(s * 100) / 100;
+  }
+
+  function playerBlock(team, week, id, side, started) {
+    if (!id || id === '0') return `<div class="pb ${side}"><div class="pn muted">Empty</div></div>`;
+    const e = B.weekEntry(data, team, week);
+    const pp = (e && e.players_points) || {};
+    const gl = gameLine(week, id);
+    const p = pinfo(id); const pos = (p[1] || '').split('/')[0];
+    const pts = pp[id];
+    const notPlayed = gl.state === 'pre' || gl.state === 'bye';
+    const ptsTxt = notPlayed && !(pts > 0) ? '—' : f2(pts || 0);
+    const pj = B.MV.projPts(week, id, scoringOf(team));
+    return `<div class="pb ${side} ${gl.state === 'in' ? 'liveg' : ''}">
+      <div class="pn">${esc(shortName(id))}${injTag(week, id)}</div>
+      <div class="pm"><span style="color:${posColor(pos)}">${esc(pos)}</span>${p[2] ? ' • ' + esc(p[2]) : ''}</div>
+      <div class="pg">${esc(gl.txt)}</div>
+    </div>
+    <div class="ps ${side}"><div class="pp2 ${ptsTxt === '—' ? 'muted' : ''}">${ptsTxt}</div>${pj != null ? `<div class="pj ${gl.state === 'in' && (pts || 0) < pj ? 'behind' : ''}">${f2(pj)}</div>` : ''}</div>`;
+  }
+
+  function avatar(team) {
+    const ini = (team.teamName || '?').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase();
+    return `<div class="av" style="border-color:${team.color}">${team.avatar ? `<img src="https://sleepercdn.com/avatars/thumbs/${esc(team.avatar)}" alt="" onerror="this.remove()">` : ''}<span>${esc(ini)}</span></div>`;
+  }
+
+  function renderMV() {
+    const { week, a, b } = MV;
+    const st = B.weekStatus(data, week);
+    const la = lineupOf(a, week), lb = b ? lineupOf(b, week) : null;
+    const sa = st === 'upcoming' ? null : B.weekScore(data, a, week), sb = b && st !== 'upcoming' ? B.weekScore(data, b, week) : null;
+    const pa = projTotal(a, week, la.o), pb = b && lb ? projTotal(b, week, lb.o) : null;
+    const started = st !== 'upcoming';
+    let h = `<div class="mv">`;
+    h += `<div class="mvtop"><button class="pill" id="mvback">‹ All Matchups</button><span class="mvtitle">${esc(MV.title || '')}</span><span class="mvst ${st}">${st === 'live' ? '● LIVE' : st === 'final' ? 'FINAL' : 'NOT STARTED'}</span></div>`;
+    // header
+    const teamHead = (t, s, p, right) => `<div class="mh ${right ? 'r' : ''}">${right ? '' : avatar(t)}<div class="mht"><div class="mhn">${esc(t.teamName)}</div><div class="mho">${esc(t.owner)} · ${esc(t.division)}</div><div class="mhs">${s == null ? '—' : f2(s)}</div>${p != null ? `<div class="mhp">${f2(p)} proj</div>` : ''}</div>${right ? avatar(t) : ''}</div>`;
+    h += `<div class="mhead">${teamHead(a, sa, pa, false)}${b ? teamHead(b, sb, pb, true) : '<div class="mh r"><div class="mht"><div class="mhn muted">BYE</div></div></div>'}</div>`;
+    if (b) {
+      let lp, label;
+      if (pa != null && pb != null && pa + pb > 0) { lp = Math.round((100 * pa) / (pa + pb)); label = 'Projected share'; }
+      else if (sa != null && sb != null && sa + sb > 0) { lp = Math.round((100 * sa) / (sa + sb)); label = 'Score share'; }
+      if (lp != null) {
+        if (st === 'final') { lp = sa > sb ? 100 : sa < sb ? 0 : 50; label = 'Final'; }
+        h += `<div class="wp"><div class="wpl"><span>${lp}%</span><span class="muted">${label}</span><span>${100 - lp}%</span></div><div class="wpbar"><i style="width:${lp}%"></i></div></div>`;
+      }
+    }
+    h += `<div class="mvpills"><span class="pill wk"><button id="mvprev" ${week <= 1 ? 'disabled' : ''}>‹</button> Week ${week} <button id="mvnext" ${week >= 17 ? 'disabled' : ''}>›</button></span><button class="pill" id="mvall">All Matchups</button></div>`;
+    // rows
+    const slots = la.o ? la.o.slots : null;
+    if (!la.e) h += `<p class="muted">No data for week ${week}.</p>`;
+    else if (!slots) h += `<p class="muted">Lineup unavailable.</p>`;
+    else {
+      h += `<div class="rows">`;
+      slots.forEach((sl, i) => {
+        const rs = lb && lb.o ? lb.o.slots[i] : null;
+        const badge = sl.slot === 'FLEX' ? 'WRT' : sl.slot === 'SUPER_FLEX' ? 'Q/W/R/T' : sl.slot;
+        h += `<div class="row"><div class="half l">${playerBlock(a, week, sl.id, 'l')}</div><div class="slotb">${esc(badge)}</div><div class="half r">${b && rs ? playerBlock(b, week, rs.id, 'r') : ''}</div></div>`;
+      });
+      h += `</div>`;
+      const benchBlock = (t, o, side) => {
+        if (!o) return '';
+        const open = mvOpenBench[side];
+        let s = `<button class="benchbtn" data-bench="${side}">${open ? '▾' : '▸'} Bench · ${esc(t.teamName)} (${o.bench.length})</button>`;
+        if (open) s += o.bench.map((p) => `<div class="row bench"><div class="half l">${side === 'a' ? playerBlock(t, week, p.id, 'l') : ''}</div><div class="slotb bn">BN</div><div class="half r">${side === 'b' ? playerBlock(t, week, p.id, 'r') : ''}</div></div>`).join('');
+        return s;
+      };
+      h += `<div class="benches">${benchBlock(a, la.o, 'a')}${b && lb ? benchBlock(b, lb.o, 'b') : ''}</div>`;
+      h += `<p class="hint" style="margin-top:10px">Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh. Projections are Sleeper's (Rotowire) scored with this league's scoring. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;
+    }
+    h += `</div>`;
+    return h;
+  }
+
+  function findOpponent(team, week) {
+    if (week >= 14) {
+      const br = C.bracket;
+      for (const g of br.rounds[week] || []) { if (g.a === team) return { opp: g.b, title: g.title || g.division || '' }; if (g.b === team) return { opp: g.a, title: g.title || g.division || '' }; }
+      if (week === 15 && br.byes.includes(team)) return { opp: null, title: 'Elite Six bye' };
+      return { opp: null, title: '' , none: true };
+    }
+    const ms = data.leagues[team.leagueId].matchups[week] || [];
+    const me = ms.find((m) => m.roster_id === team.rosterId);
+    const op = me && me.matchup_id != null ? ms.find((m) => m.matchup_id === me.matchup_id && m.roster_id !== team.rosterId) : null;
+    return { opp: op ? C.teams[B.key(team.leagueId, op.roster_id)] : null, title: team.division };
+  }
+  async function openMV(teamKey, week, leftKey) {
+    let t = C.teams[teamKey]; if (!t) return;
+    week = Math.min(Math.max(Number(week) || 1, 1), 17);
+    let f = findOpponent(t, week);
+    let a = t, b = f.opp;
+    if (leftKey && b && b.key === leftKey) { a = b; b = t; }
+    MV = { week, a, b, title: f.title || a.division, leftKey: a.key };
+    $('#sheet').hidden = true; $('#sheetbody').dataset.k = '';
+    tab = 'matchups'; viewWeek = week;
+    render();
+    window.scrollTo(0, 0);
+    await B.MV.loadWeek(week);
+    if (MV) render();
+  }
+  function closeMV() { MV = null; tab = 'matchups'; setHash(); render(); window.scrollTo(0, 0); }
+
   function render() {
     if (!C) return;
     header();
+    if (MV) { $('#view').innerHTML = renderMV(); document.querySelector('.seg').style.display='none'; return; }
+    document.querySelector('.seg').style.display='';
     document.querySelectorAll('.seg button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     $('#view').innerHTML = tab === 'bracket' ? renderBracket() : tab === 'matchups' ? renderMatchups() : renderStandings();
     const p = $('#wprev'), n = $('#wnext');
@@ -183,7 +337,15 @@
   document.addEventListener('click', (ev) => {
     const b = ev.target.closest('.seg button');
     if (b) { tab = b.dataset.tab; setHash(); render(); return; }
+    if (ev.target.closest('#mvback') || ev.target.closest('#mvall')) { closeMV(); return; }
+    if (MV && (ev.target.closest('#mvprev') || ev.target.closest('#mvnext'))) {
+      const nw = MV.week + (ev.target.closest('#mvprev') ? -1 : 1); if (nw < 1 || nw > 17) return;
+      openMV(MV.leftKey, nw, MV.leftKey); return;
+    }
+    const bb = ev.target.closest('[data-bench]');
+    if (bb) { mvOpenBench[bb.dataset.bench] = !mvOpenBench[bb.dataset.bench]; render(); return; }
     const t = ev.target.closest('[data-team]');
+    if (t && !t.disabled && t.closest('.game, .bye')) { openMV(t.dataset.team, t.dataset.week); return; }
     if (t && !t.disabled) { $('#sheetbody').dataset.k = t.dataset.team; $('#sheetbody').dataset.w = t.dataset.week; openTeam(t.dataset.team, t.dataset.week); return; }
     if (ev.target.id === 'sheet' || ev.target.id === 'sheetclose') { $('#sheet').hidden = true; $('#sheetbody').dataset.k = ''; }
   });
