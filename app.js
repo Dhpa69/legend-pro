@@ -153,6 +153,14 @@
   }
 
   function lastScoredWeek() { let w = Math.min(C.week, 17); while (w > 1 && B.weekStatus(data, w) === 'upcoming') w--; return w; }
+  function sheetStats(id, w) {
+    const p = pinfo(id); const pos = String(p[1] || '').split('/')[0];
+    const gl = gameLine(w, id);
+    if (gl.state === 'pre' || gl.state === 'bye') return '';
+    const st = B.MV.statLine(w, id, pos);
+    if (!st || !st.length) return '';
+    return `<div class="pst ts">${st.map((x) => `<span class="stt"><b>${esc(x.v)}</b> <small>${esc(x.l)}</small></span>`).join('<span class="stc">, </span>')}</div>`;
+  }
   function openTeam(k, w) {
     const t = C.teams[k]; if (!t) return;
     w = Math.min(Math.max(Number(w) || 1, 1), 17);
@@ -170,13 +178,13 @@
       const pp = e.players_points || {};
       const o = B.optimalFor(data, t, e);
       let starters, bench;
-      if (o) { starters = o.slots.map((x) => [x.slot, x.id, x.pts]); bench = o.bench.map((p) => p.id); }
+      if (o) { starters = B.arrangeSlots(o, posArr).slots.map((x) => [x.slot, x.id, x.pts]); bench = o.bench.map((p) => p.id); }
       else { const st0 = e.starters || [], sp0 = e.starters_points || []; starters = st0.map((id, i) => [slots[i] || '', id, sp0[i] != null ? sp0[i] : pp[id] || 0]); bench = (e.players || []).filter((id) => !st0.includes(id)); }
       bench = sortBench(bench, t, w);
       const total = B.weekScore(data, t, w);
       h += `<p><span class="sc" style="font-size:30px">${fmt(total)}</span> <span class="muted small">${st === 'live' ? '● live' : 'final'} · ${o ? 'optimal best-ball lineup, computed from player points' : 'best-ball lineup from Sleeper'}</span></p>`;
-      h += starters.map(([slot, id, p]) => `<div class="pl"><span class="pos">${esc(slot)}</span><span class="nm">${!id || id === '0' ? '<i class="muted">Empty</i>' : nm(id)}</span><span class="pp">${id && id !== '0' ? fmt(p) : ''}</span></div>`).join('');
-      if (bench.length) h += `<div class="muted small" style="margin:12px 0 4px">BENCH (not counted)</div>` + bench.map((id) => `<div class="pl bn"><span class="pos">BN</span><span class="nm">${nm(id)}</span><span class="pp">${fmt(pp[id] || 0)}</span></div>`).join('');
+      h += starters.map(([slot, id, p]) => `<div class="pl"><span class="pos">${esc(slot)}</span><span class="nm">${!id || id === '0' ? '<i class="muted">Empty</i>' : nm(id)}</span><span class="pp">${id && id !== '0' ? fmt(p) : ''}</span></div>${id && id !== '0' ? sheetStats(id, w) : ''}`).join('');
+      if (bench.length) h += `<div class="muted small" style="margin:12px 0 4px">BENCH (not counted)</div>` + bench.map((id) => `<div class="pl bn"><span class="pos">BN</span><span class="nm">${nm(id)}</span><span class="pp">${fmt(pp[id] || 0)}</span></div>${sheetStats(id, w)}`).join('');
     }
     $('#sheetbody').innerHTML = h; $('#sheet').hidden = false;
   }
@@ -211,7 +219,8 @@
       const mine = home ? gi.hs : gi.as, theirs = home ? gi.as : gi.hs;
       const r = mine > theirs ? 'W' : mine < theirs ? 'L' : 'T';
       const ot = gi.ot ? '/OT' : '';
-      return { txt: `Final${ot} (${r}) ${mine}-${theirs} ${at}${opp}`, state: 'post' };
+      const col = r === 'W' ? '#4ade80' : r === 'L' ? '#f87171' : '#9aa4b2';
+      return { html: `${r} ${mine}-${theirs}${ot ? ' OT' : ''} ${home ? 'vs' : '@'} <span style="color:${col}">${esc(opp)}</span>`, txt: '', state: 'post' };
     }
     if (gi.state === 'in') {
       const q = gi.period > 4 ? 'OT' : 'Q' + gi.period;
@@ -222,10 +231,11 @@
   }
   function scoringOf(team) { const lg = data.leagues[team.leagueId].league; return lg && lg.scoring_settings; }
 
+  const posArr = (id) => { const p = players[id]; return p && p[1] ? String(p[1]).split('/') : []; };
   function lineupOf(team, week) {
     const e = B.weekEntry(data, team, week);
     const o = e ? B.optimalFor(data, team, e) : null;
-    return { e, o };
+    return { e, o: o ? B.arrangeSlots(o, posArr) : o };
   }
   // Live projected points for one player (team-total rules; see matchup.js liveProj).
   function liveP(team, week, id) {
@@ -258,10 +268,14 @@
     const notPlayed = gl.state === 'pre' || gl.state === 'bye';
     const ptsTxt = notPlayed && !(pts > 0) ? '—' : f2(pts || 0);
     const pj = B.MV.displayProj(week, id, B.MV.norm(p[2] || id), pts, scoringOf(team));
+    const bye = B.MV.byeOf(B.MV.norm(p[2] || id));
+    const stats = notPlayed ? null : B.MV.statLine(week, id, pos);
+    const statHtml = stats && stats.length ? `<div class="pst">${stats.map((x) => `<span class="stt"><b>${esc(x.v)}</b> <small>${esc(x.l)}</small></span>`).join('<span class="stc">, </span>')}</div>` : '';
     return `<div class="pb ${side} ${gl.state === 'in' ? 'liveg' : ''}">
       <div class="pn">${esc(shortName(id))}${injTag(week, id)}</div>
-      <div class="pm"><span style="color:${posColor(pos)}">${esc(pos)}</span>${p[2] ? ' • ' + esc(p[2]) : ''}</div>
-      <div class="pg">${esc(gl.txt)}</div>
+      <div class="pm"><span style="color:${posColor(pos)}">${esc(pos)}</span>${p[2] ? ' - ' + esc(p[2]) : ''}${bye ? ` (${bye})` : ''}</div>
+      <div class="pg">${gl.html != null ? gl.html : esc(gl.txt)}</div>
+      ${statHtml}
     </div>
     <div class="ps ${side}"><div class="pp2 ${ptsTxt === '—' ? 'muted' : ''}">${ptsTxt}</div>${pj != null ? `<div class="pj ${gl.state === 'in' && (pts || 0) < pj ? 'behind' : ''}">${f2(pj)}</div>` : ''}</div>`;
   }

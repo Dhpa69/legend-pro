@@ -144,3 +144,12 @@ tr.out{opacity:.62}
 .row.bench .pn{font-size:12.5px}
 .row.bench .slotb{height:24px}
 .benchbtn{padding:8px 12px}
+
+/* stat lines */
+.pst{margin-top:2px;color:#8b95a5;font-size:10.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.pst .stt b{font-weight:500;color:#aeb6c2;font-variant-numeric:tabular-nums}
+.pst .stt small{font-size:8.5px;letter-spacing:.03em;color:#7d8796}
+.pst .stt{white-space:nowrap}
+.pb.r .pst{text-align:right}
+.pg{line-height:1.25}
+.pst.ts{padding:0 0 6px 50px;margin-top:-4px}

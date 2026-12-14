@@ -235,3 +235,49 @@
   }
   root.BBL.optimalLineup = optimalLineup; root.BBL.SLOT_ELIG = SLOT_ELIG;
 })(typeof window !== 'undefined' ? window : globalThis);
+
+/* Display-only slot arrangement (Dhaval: "the WRT position should be the lowest value of the RB or WR").
+   The set of starters and the total are unchanged; only which slot each starter is shown in changes.
+   Dedicated slots (QB, RB, WR, TE, K, DEF...) get the highest scorers eligible for them; the flex slots
+   (FLEX, SUPER_FLEX, REC_FLEX, WRRB_FLEX, IDP_FLEX) get the lowest-scoring remaining starters. */
+(function (root) {
+  const B = root.BBL;
+  const FLEX = ['FLEX', 'SUPER_FLEX', 'REC_FLEX', 'WRRB_FLEX', 'IDP_FLEX'];
+  B.arrangeSlots = function (o, posOf) {
+    if (!o || !o.slots) return o;
+    const slots = o.slots;
+    const players = slots.filter((s) => s.id).map((s) => ({ id: s.id, pts: s.pts == null ? 0 : s.pts, pos: posOf(s.id) || [] }));
+    const ded = [], flex = [];
+    slots.forEach((s, i) => (FLEX.includes(s.slot) ? flex : ded).push(i));
+    // dedicated slots: most restrictive first
+    ded.sort((x, y) => ((B.SLOT_ELIG[slots[x].slot] || [slots[x].slot]).length) - ((B.SLOT_ELIG[slots[y].slot] || [slots[y].slot]).length));
+    const elig = (slot, p) => { const ok = B.SLOT_ELIG[slot] || [slot]; return p.pos.some((q) => ok.includes(q)); };
+    const out = slots.map((s) => ({ slot: s.slot, id: null, pts: null }));
+    const used = new Set();
+    const byPtsDesc = (a, b) => b.pts - a.pts;
+    for (const i of ded) {
+      const c = players.filter((p) => !used.has(p.id) && elig(slots[i].slot, p)).sort(byPtsDesc)[0];
+      if (c) { used.add(c.id); out[i] = { slot: slots[i].slot, id: c.id, pts: c.pts }; }
+    }
+    // flex slots: remaining players, lowest first into the most flexible? assign remaining (lowest last) keeping eligibility
+    const rest = players.filter((p) => !used.has(p.id)).sort((a, b) => b.pts - a.pts); // highest first
+    // fill flex slots from the highest remaining so the lowest ends in the last flex slot; respect eligibility by trying
+    const flexOrder = flex.slice().sort((x, y) => ((B.SLOT_ELIG[slots[y].slot] || []).length) - ((B.SLOT_ELIG[slots[x].slot] || []).length));
+    const place = (order, pool) => {
+      const u = new Set(), res = {};
+      for (const i of order) {
+        const c = pool.find((p) => !u.has(p.id) && elig(slots[i].slot, p));
+        if (c) { u.add(c.id); res[i] = c; }
+      }
+      return u.size === pool.length ? res : null;
+    };
+    let res = place(flexOrder, rest);
+    if (!res) { // fallback: keep original assignment
+      return o;
+    }
+    for (const i of flex) if (res[i]) out[i] = { slot: slots[i].slot, id: res[i].id, pts: res[i].pts };
+    // any dedicated slot left empty but originally filled -> fallback
+    if (out.some((s, i) => slots[i].id && !s.id)) return o;
+    return { ...o, slots: out };
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

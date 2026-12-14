@@ -1,7 +1,7 @@
 /* Sleeper-style matchup detail view for the BBL page. */
 (function () {
   const B = window.BBL;
-  const X = { proj: {}, games: {}, loading: {} };
+  const X = { proj: {}, games: {}, loading: {}, stats: {}, byes: null };
   const POS = ['QB', 'RB', 'WR', 'TE', 'K', 'DEF'];
   const ALL_TEAMS = ['ARI','ATL','BAL','BUF','CAR','CHI','CIN','CLE','DAL','DEN','DET','GB','HOU','IND','JAX','KC','LAC','LAR','LV','MIA','MIN','NE','NO','NYG','NYJ','PHI','PIT','SEA','SF','TB','TEN','WAS'];
   const norm = (t) => (t === 'WSH' ? 'WAS' : t === 'LAR' ? 'LAR' : t);
@@ -35,8 +35,53 @@
         X.games[week] = g;
       } catch (e) { if (!X.games[week]) X.games[week] = null; }
     })());
+    jobs.push((async () => {
+      try {
+        const arr = await getJSON(`https://api.sleeper.app/stats/nfl/2026/${week}?season_type=regular`);
+        const m = {}; (arr || []).forEach((p) => { m[p.player_id] = p.stats || {}; });
+        X.stats[week] = m;
+      } catch (e) { if (!X.stats[week]) X.stats[week] = null; }
+    })());
+    if (!X.byes) jobs.push((async () => {
+      try {
+        const sch = await getJSON('https://api.sleeper.app/schedule/nfl/regular/2026');
+        const byWeek = {}; const all = new Set();
+        (sch || []).forEach((g) => { (byWeek[g.week] = byWeek[g.week] || new Set()).add(norm(g.home)).add(norm(g.away)); all.add(norm(g.home)); all.add(norm(g.away)); });
+        const byes = {};
+        Object.keys(byWeek).forEach((w) => all.forEach((t) => { if (!byWeek[w].has(t) && byes[t] == null) byes[t] = Number(w); }));
+        X.byes = byes;
+      } catch (e) { /* bye weeks optional */ }
+    })());
     await Promise.all(jobs);
   }
+
+  // Stat line: [{v, l}] only nonzero, in Sleeper's order.
+  function statLine(week, id, pos) {
+    const all = X.stats[week]; if (!all) return null;
+    const s = all[id]; if (!s) return [];
+    const n = (k) => Number(s[k]) || 0;
+    const out = [];
+    const add = (v, l, txt) => { if (v) out.push({ v: txt != null ? txt : String(Math.round(v * 10) / 10), l }); };
+    if (pos === 'DEF') {
+      add(n('sack'), 'SACK'); add(n('int'), 'INT'); add(n('fum_rec'), 'FR');
+      add(n('def_td') + n('def_st_td') + n('st_td'), 'TD');
+      if (s.pts_allow != null) out.push({ v: String(n('pts_allow')), l: 'PA' });
+      return out;
+    }
+    if (pos === 'K') {
+      if (n('fga') || n('fgm')) out.push({ v: `${n('fgm')}/${n('fga')}`, l: 'FG' });
+      add(n('fgm_lng'), 'LNG');
+      if (n('xpa') || n('xpm')) out.push({ v: `${n('xpm')}/${n('xpa')}`, l: 'XP' });
+      return out;
+    }
+    if (n('pass_att') || n('pass_cmp')) out.push({ v: `${n('pass_cmp')}/${n('pass_att')}`, l: 'CMP' });
+    add(n('pass_yd'), 'YD'); add(n('pass_td'), 'TD'); add(n('pass_int'), 'INT');
+    add(n('rush_att'), 'CAR'); add(n('rush_yd'), 'YD'); add(n('rush_td'), 'TD');
+    add(n('rec'), 'REC'); add(n('rec_tgt'), 'TGT'); add(n('rec_yd'), 'YD'); add(n('rec_td'), 'TD');
+    add(n('fum_lost'), 'FUM');
+    return out;
+  }
+  function byeOf(team) { return X.byes ? X.byes[team] : null; }
 
   function projPts(week, id, scoring) {
     const m = X.proj[week]; if (!m || !scoring) return null;
@@ -84,5 +129,5 @@
 
   function injury(week, id) { const m = X.proj[week]; const p = m && m[id]; return p && p.player ? p.player.injury_status : null; }
 
-  B.MV = { X, loadWeek, projPts, injury, norm, liveProj, displayProj, remainingFraction };
+  B.MV = { statLine, byeOf, X, loadWeek, projPts, injury, norm, liveProj, displayProj, remainingFraction };
 })();
