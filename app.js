@@ -1,5 +1,6 @@
 (function () {
   const API = 'https://api.sleeper.app/v1';
+  const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || '';
   const B = window.BBL;
   const data = { state: null, leagues: {} };
   B.LEAGUES.forEach((L) => (data.leagues[L.id] = { users: null, rosters: null, league: null, matchups: {} }));
@@ -21,8 +22,23 @@
     return ws;
   }
   function setBusy(on) { const b = $('#refresh'); if (!b) return; b.classList.toggle('busy', on); b.disabled = on; b.setAttribute('aria-busy', on ? 'true' : 'false'); const l = b.querySelector('.rl'); if (l) l.textContent = on ? 'Refreshing…' : 'Refresh'; }
+  // ---- version check: reload when a new build is deployed (Safari caches files for up to 10 min) ----
+  async function checkVersion() {
+    try {
+      const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) return;
+      const v = (await r.json()).version;
+      if (!v || !APP_VERSION || v === APP_VERSION) return;
+      const key = 'bbl-reloaded-for';
+      if (sessionStorage.getItem(key) === v) return; // already tried for this version: no reload loop
+      sessionStorage.setItem(key, v);
+      const u = new URL(location.href); u.searchParams.set('v', v); // new URL so the cached index.html is bypassed
+      location.replace(u.toString());
+    } catch (e) { /* offline: ignore */ }
+  }
   async function load(first) {
     if (loading) return; loading = true; setBusy(true);
+    checkVersion();
     try {
       data.state = await j('/state/nfl');
       const jobs = [];
@@ -382,7 +398,7 @@
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && lastOk && Date.now() - lastOk > 55000) load(false); });
 
   readHash();
-  fetch('players.json').then((r) => r.json()).then((p) => { players = p; window.BBL_PLAYERS = p; if (C) C = B.compute(data); render(); }).catch(() => {});
+  fetch('players.json?v=' + encodeURIComponent(APP_VERSION)).then((r) => r.json()).then((p) => { players = p; window.BBL_PLAYERS = p; if (C) C = B.compute(data); render(); }).catch(() => {});
   load(true).then(() => { if (!location.hash && C && C.week < 14) tab = 'standings'; render(); });
   startTimer();
 })();
