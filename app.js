@@ -166,7 +166,7 @@
 
   // ---------- Sleeper-style matchup detail view ----------
   let MV = null; // { week, a, b, title }
-  const mvOpenBench = { a: false, b: false };
+  const mvOpenBench = { all: false };
   const f2 = (n) => (n == null ? '' : Number(n).toFixed(2));
   const pinfo = (id) => players[id] || [id, '', ''];
   function shortName(id) {
@@ -288,14 +288,24 @@
         h += `<div class="row"><div class="half l">${playerBlock(a, week, sl.id, 'l')}</div><div class="slotb">${esc(badge)}</div><div class="half r">${b && rs ? playerBlock(b, week, rs.id, 'r') : ''}</div></div>`;
       });
       h += `</div>`;
-      const benchBlock = (t, o, side) => {
-        if (!o) return '';
-        const open = mvOpenBench[side];
-        let s = `<button class="benchbtn" data-bench="${side}">${open ? '▾' : '▸'} Bench · ${esc(t.teamName)} (${o.bench.length})</button>`;
-        if (open) s += o.bench.map((p) => `<div class="row bench"><div class="half l">${side === 'a' ? playerBlock(t, week, p.id, 'l') : ''}</div><div class="slotb bn">BN</div><div class="half r">${side === 'b' ? playerBlock(t, week, p.id, 'r') : ''}</div></div>`).join('');
-        return s;
+      // ONE combined bench dropdown: left team's bench on the left, right team's on the right, paired by position where possible.
+      const posKey = (id) => String(pinfo(id)[1] || '').split('/')[0];
+      const pairBenches = (la_, lb_) => {
+        const right = lb_.slice(), used = new Set(), rows = [];
+        la_.forEach((p) => {
+          const j = right.findIndex((q, i) => !used.has(i) && posKey(q.id) === posKey(p.id));
+          if (j >= 0) used.add(j);
+          rows.push([p.id, j >= 0 ? right[j].id : null]);
+        });
+        right.forEach((q, i) => { if (!used.has(i)) rows.push([null, q.id]); });
+        return rows;
       };
-      h += `<div class="benches">${benchBlock(a, la.o, 'a')}${b && lb ? benchBlock(b, lb.o, 'b') : ''}</div>`;
+      const bA = la.o.bench, bB = b && lb && lb.o ? lb.o.bench : [];
+      if (bA.length || bB.length) {
+        let s = `<div class="benches"><button class="benchbtn" data-bench="all">${mvOpenBench.all ? '▾' : '▸'} Bench (${bA.length}${b ? ' vs ' + bB.length : ''})</button>`;
+        if (mvOpenBench.all) s += pairBenches(bA, bB).map(([x, y]) => `<div class="row bench"><div class="half l">${x ? playerBlock(a, week, x, 'l') : ''}</div><div class="slotb bn">BN</div><div class="half r">${y && b ? playerBlock(b, week, y, 'r') : ''}</div></div>`).join('');
+        h += s + '</div>';
+      }
       h += `<p class="hint" style="margin-top:10px">Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh. Grey numbers under players are Sleeper's pregame projections (Rotowire, scored with this league's scoring); for players still playing or not started they are live projections. The header projection is live: finished players count their actual points, others their live or remaining projection, using the best projected lineup. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;
     }
     h += `</div>`;
@@ -358,7 +368,7 @@
       openMV(MV.leftKey, nw, MV.leftKey); return;
     }
     const bb = ev.target.closest('[data-bench]');
-    if (bb) { mvOpenBench[bb.dataset.bench] = !mvOpenBench[bb.dataset.bench]; render(); return; }
+    if (bb) { mvOpenBench.all = !mvOpenBench.all; render(); return; }
     const t = ev.target.closest('[data-team]');
     if (t && !t.disabled && t.closest('.game, .bye')) { openMV(t.dataset.team, t.dataset.week); return; }
     if (t && !t.disabled) { $('#sheetbody').dataset.k = t.dataset.team; $('#sheetbody').dataset.w = t.dataset.week; openTeam(t.dataset.team, t.dataset.week); return; }
