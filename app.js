@@ -141,6 +141,7 @@
     const t = C.teams[k]; if (!t) return;
     w = Math.min(Math.max(Number(w) || 1, 1), 17);
     const e = B.weekEntry(data, t, w), st = B.weekStatus(data, w);
+    if (B.MV.X.proj[w] === undefined) B.MV.loadWeek(w).then(() => { if (!$('#sheet').hidden && $('#sheetbody').dataset.k === k) openTeam(k, w); }); // injury status for bench ordering
     const lg = data.leagues[t.leagueId].league;
     const slots = ((lg && lg.roster_positions) || []).filter((p) => p !== 'BN' && p !== 'IR' && p !== 'TAXI');
     const nm = (id) => { const p = players[id]; return p ? `${esc(p[0])} <small>${esc(p[1])}${p[2] ? ' · ' + esc(p[2]) : ''}</small>` : `Player ${esc(id)}`; };
@@ -155,7 +156,7 @@
       let starters, bench;
       if (o) { starters = o.slots.map((x) => [x.slot, x.id, x.pts]); bench = o.bench.map((p) => p.id); }
       else { const st0 = e.starters || [], sp0 = e.starters_points || []; starters = st0.map((id, i) => [slots[i] || '', id, sp0[i] != null ? sp0[i] : pp[id] || 0]); bench = (e.players || []).filter((id) => !st0.includes(id)); }
-      bench.sort((a, b) => (pp[b] || 0) - (pp[a] || 0));
+      bench = sortBench(bench, t, w);
       const total = B.weekScore(data, t, w);
       h += `<p><span class="sc" style="font-size:30px">${fmt(total)}</span> <span class="muted small">${st === 'live' ? '● live' : 'final'} · ${o ? 'optimal best-ball lineup, computed from player points' : 'best-ball lineup from Sleeper'}</span></p>`;
       h += starters.map(([slot, id, p]) => `<div class="pl"><span class="pos">${esc(slot)}</span><span class="nm">${!id || id === '0' ? '<i class="muted">Empty</i>' : nm(id)}</span><span class="pp">${id && id !== '0' ? fmt(p) : ''}</span></div>`).join('');
@@ -254,6 +255,16 @@
     return `<div class="av" style="border-color:${team.color}">${team.avatar ? `<img src="https://sleepercdn.com/avatars/thumbs/${esc(team.avatar)}" alt="" onerror="this.remove()">` : ''}<span>${esc(ini)}</span></div>`;
   }
 
+  // Bench order: active players first (position QB, RB, WR, TE, K, DEF, then points desc), then Questionable/Doubtful,
+  // then IR / OUT / PUP / suspended / NA always at the very bottom.
+  const POS_ORDER = { QB: 0, RB: 1, WR: 2, TE: 3, K: 4, DEF: 5 };
+  const OUT_SET = ['Out', 'IR', 'PUP', 'Sus', 'NA', 'DNR', 'COV'];
+  function injGroup(week, id) { const s = B.MV.injury(week, id); if (!s) return 0; if (OUT_SET.includes(s)) return 2; return 1; }
+  function sortBench(ids, team, week) {
+    const e = B.weekEntry(data, team, week); const pp = (e && e.players_points) || {};
+    const pk = (id) => { const p = String(pinfo(id)[1] || '').split('/')[0]; return p in POS_ORDER ? POS_ORDER[p] : 9; };
+    return ids.slice().sort((x, y) => injGroup(week, x) - injGroup(week, y) || pk(x) - pk(y) || (pp[y] || 0) - (pp[x] || 0) || String(x).localeCompare(String(y)));
+  }
   function renderMV() {
     const { week, a, b } = MV;
     const st = B.weekStatus(data, week);
@@ -288,22 +299,14 @@
         h += `<div class="row"><div class="half l">${playerBlock(a, week, sl.id, 'l')}</div><div class="slotb">${esc(badge)}</div><div class="half r">${b && rs ? playerBlock(b, week, rs.id, 'r') : ''}</div></div>`;
       });
       h += `</div>`;
-      // ONE combined bench dropdown: left team's bench on the left, right team's on the right, paired by position where possible.
-      const posKey = (id) => String(pinfo(id)[1] || '').split('/')[0];
-      const pairBenches = (la_, lb_) => {
-        const right = lb_.slice(), used = new Set(), rows = [];
-        la_.forEach((p) => {
-          const j = right.findIndex((q, i) => !used.has(i) && posKey(q.id) === posKey(p.id));
-          if (j >= 0) used.add(j);
-          rows.push([p.id, j >= 0 ? right[j].id : null]);
-        });
-        right.forEach((q, i) => { if (!used.has(i)) rows.push([null, q.id]); });
-        return rows;
-      };
-      const bA = la.o.bench, bB = b && lb && lb.o ? lb.o.bench : [];
+      // ONE combined bench dropdown. Each side lists its own bench in one continuous column: row i = left side's i-th vs right side's i-th,
+      // so there are no blank cells except at the bottom of the shorter side.
+      const bA = sortBench(la.o.bench.map((p) => p.id), a, week), bB = b && lb && lb.o ? sortBench(lb.o.bench.map((p) => p.id), b, week) : [];
       if (bA.length || bB.length) {
         let s = `<div class="benches"><button class="benchbtn" data-bench="all">${mvOpenBench.all ? '▾' : '▸'} Bench (${bA.length}${b ? ' vs ' + bB.length : ''})</button>`;
-        if (mvOpenBench.all) s += pairBenches(bA, bB).map(([x, y]) => `<div class="row bench"><div class="half l">${x ? playerBlock(a, week, x, 'l') : ''}</div><div class="slotb bn">BN</div><div class="half r">${y && b ? playerBlock(b, week, y, 'r') : ''}</div></div>`).join('');
+        if (mvOpenBench.all) for (let i = 0; i < Math.max(bA.length, bB.length); i++) {
+          s += `<div class="row bench"><div class="half l">${bA[i] ? playerBlock(a, week, bA[i], 'l') : ''}</div><div class="slotb bn">BN</div><div class="half r">${bB[i] && b ? playerBlock(b, week, bB[i], 'r') : ''}</div></div>`;
+        }
         h += s + '</div>';
       }
       h += `<p class="hint" style="margin-top:10px">Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh. Grey numbers under players are Sleeper's pregame projections (Rotowire, scored with this league's scoring); for players still playing or not started they are live projections. The header projection is live: finished players count their actual points, others their live or remaining projection, using the best projected lineup. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;

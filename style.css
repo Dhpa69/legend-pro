@@ -137,3 +137,10 @@ tr.out{opacity:.62}
 .half.r{grid-template-columns:42px minmax(0,1fr)}
 .row{grid-template-columns:minmax(0,1fr) 36px minmax(0,1fr)}
 .pb{padding:0 3px}
+
+/* compact bench rows */
+.benches .rows,.benches{gap:4px}
+.row.bench .half{padding:4px 4px}
+.row.bench .pn{font-size:12.5px}
+.row.bench .slotb{height:24px}
+.benchbtn{padding:8px 12px}
