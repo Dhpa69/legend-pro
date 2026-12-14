@@ -45,7 +45,44 @@
     for (const k in p.stats) { if (scoring[k] && typeof p.stats[k] === 'number') { s += scoring[k] * p.stats[k]; any = true; } }
     return any || p.stats.pts_ppr != null ? Math.round(s * 100) / 100 : null;
   }
+  // ---- Live projections (Sleeper-style) ----
+  // liveProj: value used for TEAM projected totals.
+  //   game final      -> actual points
+  //   game live       -> actual so far + pregame projection x fraction of game remaining (never below actual)
+  //   not started     -> pregame projection
+  //   bye / OUT / IR / PUP / suspended -> 0 (unless the game is final, where actual points win)
+  // displayProj: value shown in grey under a player's points.
+  //   final -> pregame projection (as Sleeper shows); live / not started -> liveProj.
+  const OUT = ['Out', 'IR', 'PUP', 'Sus', 'NA', 'DNR', 'COV'];
+  function clockSecs(c) { const m = /^(\d+):(\d\d)$/.exec(String(c || '').trim()); return m ? (+m[1]) * 60 + (+m[2]) : null; }
+  function remainingFraction(gi) {
+    const p = gi.period || 0;
+    if (gi.ot || p > 4) return 0; // overtime: treat as essentially done for projection purposes
+    const cs = clockSecs(gi.clock);
+    if (/half/i.test(gi.detail || '')) return 0.5;
+    if (p >= 1 && p <= 4 && cs != null) return Math.max(0, Math.min(1, ((4 - p) * 900 + cs) / 3600));
+    if (p >= 1 && p <= 4) return (4 - p + 0.5) / 4; // clock unknown: middle of the current quarter
+    return 1;
+  }
+  function gameOf(week, team) { const g = X.games[week]; return g ? g[team] : undefined; }
+  function liveProj(week, id, team, actual, scoring, pre) {
+    const gi = gameOf(week, team);
+    const act = Number(actual) || 0;
+    if (gi && gi.state === 'post') return Math.round(act * 100) / 100;
+    const inj = injury(week, id);
+    if ((gi && gi.bye) || (inj && OUT.includes(inj))) return gi && gi.state === 'in' ? Math.round(act * 100) / 100 : 0; // live: keep points already scored
+    if (pre == null) return null;
+    if (gi && gi.state === 'in') return Math.round(Math.max(act, act + pre * remainingFraction(gi)) * 100) / 100;
+    return pre; // not started, or game status unknown
+  }
+  function displayProj(week, id, team, actual, scoring) {
+    const pre = projPts(week, id, scoring);
+    const gi = gameOf(week, team);
+    if (gi && gi.state === 'post') return pre;
+    return liveProj(week, id, team, actual, scoring, pre);
+  }
+
   function injury(week, id) { const m = X.proj[week]; const p = m && m[id]; return p && p.player ? p.player.injury_status : null; }
 
-  B.MV = { X, loadWeek, projPts, injury, norm };
+  B.MV = { X, loadWeek, projPts, injury, norm, liveProj, displayProj, remainingFraction };
 })();

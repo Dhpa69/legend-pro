@@ -210,10 +210,25 @@
     const o = e ? B.optimalFor(data, team, e) : null;
     return { e, o };
   }
-  function projTotal(team, week, o) {
-    if (!o || !B.MV.X.proj[week]) return null;
-    let s = 0; for (const sl of o.slots) { if (!sl.id) continue; const p = B.MV.projPts(week, sl.id, scoringOf(team)); if (p == null) return null; s += p; }
-    return Math.round(s * 100) / 100;
+  // Live projected points for one player (team-total rules; see matchup.js liveProj).
+  function liveP(team, week, id) {
+    const e = B.weekEntry(data, team, week);
+    const act = e && e.players_points ? e.players_points[id] : 0;
+    const pre = B.MV.projPts(week, id, scoringOf(team));
+    return B.MV.liveProj(week, id, B.MV.norm(pinfo(id)[2] || id), act, scoringOf(team), pre);
+  }
+  // Team projected total = best-ball optimal lineup chosen on LIVE projected points (same slot rules),
+  // so a bench player can be projected into the lineup. Displayed starters stay the optimal lineup on ACTUAL points (matches the score).
+  function projTotal(team, week) {
+    const e = B.weekEntry(data, team, week);
+    if (!e || !B.MV.X.proj[week]) return null;
+    const lg = data.leagues[team.leagueId].league; if (!lg) return null;
+    const lp = {}; let missing = false;
+    (e.players || []).forEach((id) => { const v = liveP(team, week, id); if (v == null) missing = true; lp[id] = v || 0; });
+    if (missing) return null;
+    const posOf = (id) => { const p = players[id]; return p && p[1] ? String(p[1]).split('/') : []; };
+    const o = B.optimalLineup({ players: e.players, players_points: lp }, lg.roster_positions, posOf);
+    return Math.round(o.total * 100) / 100;
   }
 
   function playerBlock(team, week, id, side, started) {
@@ -225,7 +240,7 @@
     const pts = pp[id];
     const notPlayed = gl.state === 'pre' || gl.state === 'bye';
     const ptsTxt = notPlayed && !(pts > 0) ? '—' : f2(pts || 0);
-    const pj = B.MV.projPts(week, id, scoringOf(team));
+    const pj = B.MV.displayProj(week, id, B.MV.norm(p[2] || id), pts, scoringOf(team));
     return `<div class="pb ${side} ${gl.state === 'in' ? 'liveg' : ''}">
       <div class="pn">${esc(shortName(id))}${injTag(week, id)}</div>
       <div class="pm"><span style="color:${posColor(pos)}">${esc(pos)}</span>${p[2] ? ' • ' + esc(p[2]) : ''}</div>
@@ -244,7 +259,7 @@
     const st = B.weekStatus(data, week);
     const la = lineupOf(a, week), lb = b ? lineupOf(b, week) : null;
     const sa = st === 'upcoming' ? null : B.weekScore(data, a, week), sb = b && st !== 'upcoming' ? B.weekScore(data, b, week) : null;
-    const pa = projTotal(a, week, la.o), pb = b && lb ? projTotal(b, week, lb.o) : null;
+    const pa = projTotal(a, week), pb = b ? projTotal(b, week) : null;
     const started = st !== 'upcoming';
     let h = `<div class="mv">`;
     h += `<div class="mvtop"><button class="pill" id="mvback">‹ All Matchups</button><span class="mvtitle">${esc(MV.title || '')}</span><span class="mvst ${st}">${st === 'live' ? '● LIVE' : st === 'final' ? 'FINAL' : 'NOT STARTED'}</span></div>`;
@@ -281,7 +296,7 @@
         return s;
       };
       h += `<div class="benches">${benchBlock(a, la.o, 'a')}${b && lb ? benchBlock(b, lb.o, 'b') : ''}</div>`;
-      h += `<p class="hint" style="margin-top:10px">Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh. Projections are Sleeper's (Rotowire) scored with this league's scoring. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;
+      h += `<p class="hint" style="margin-top:10px">Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh. Grey numbers under players are Sleeper's pregame projections (Rotowire, scored with this league's scoring); for players still playing or not started they are live projections. The header projection is live: finished players count their actual points, others their live or remaining projection, using the best projected lineup. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;
     }
     h += `</div>`;
     return h;
