@@ -153,3 +153,6 @@ tr.out{opacity:.62}
 .pb.r .pst{text-align:right}
 .pg{line-height:1.25}
 .pst.ts{padding:0 0 6px 50px;margin-top:-4px}
+
+/* Matchup list: highest projected total under the score */
+.scs{display:flex;flex-direction:column;align-items:flex-end;min-width:64px}.scs .sc{min-width:0}.scp{font-size:11px;color:#9aa4b2;font-variant-numeric:tabular-nums;white-space:nowrap}

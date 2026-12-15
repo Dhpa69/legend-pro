@@ -59,6 +59,7 @@
       $('#err').hidden = !failed;
       if (failed) $('#err').textContent = `Couldn't reach Sleeper for ${failed} request(s). Showing the last good data, tap Refresh to try again.`;
       if (MV) { const w = MV.week; B.MV.loadWeek(w).then(() => { if (MV) render(); }); }
+      else if (tab === 'matchups' && viewWeek && B.weekStatus(data, viewWeek) !== 'final') { B.MV.loadWeek(viewWeek).then(() => { if (!MV && tab === 'matchups') render(); }); } // refresh list-card projections
       render();
     } catch (e) {
       $('#err').hidden = false;
@@ -78,6 +79,8 @@
   }
   const teamName = (t) => `<span class="tn">${esc(t.teamName)}</span><span class="on_">${esc(t.owner)} · <span style="color:${t.color}">${esc(t.division)}</span></span>`;
 
+  let listProj = false; // true only while rendering the Matchups tab list
+  const projLoading = {};
   function side(g, which, seedTxt) {
     const t = g[which], s = which === 'a' ? g.sa : g.sb, o = which === 'a' ? g.sb : g.sa;
     if (!t) return `<div class="side tbd"><span class="seed">${esc(seedTxt || '')}</span><div class="who"><span class="tn">TBD</span><span class="on_">${esc(which === 'a' ? g.labelA : g.labelB)}</span></div><span class="sc"></span></div>`;
@@ -85,7 +88,10 @@
     if (g.status === 'final') cls = g.winner === t ? 'w' : 'l';
     else if (g.status === 'live') cls = s > o ? 'lead' : s < o ? 'trail' : '';
     const sc = g.status === 'upcoming' ? '' : fmt(s);
-    return `<div class="side ${cls}" data-team="${esc(t.key)}" data-week="${g.week}"><span class="seed">${esc(seedTxt || '')}</span><div class="who">${teamName(t)}</div><span class="sc">${sc}</span></div>`;
+    // Matchup list cards (not the bracket): for weeks not final, show the team's highest projected total under the score.
+    const pj = listProj && g.status !== 'final' ? projTotal(t, g.week) : null;
+    const scHtml = pj == null ? `<span class="sc">${sc}</span>` : `<span class="scs"><span class="sc">${sc || '—'}</span><span class="scp">${fmt(pj)} proj</span></span>`;
+    return `<div class="side ${cls}" data-team="${esc(t.key)}" data-week="${g.week}"><span class="seed">${esc(seedTxt || '')}</span><div class="who">${teamName(t)}</div>${scHtml}</div>`;
   }
   function statusTxt(g) { return g.status === 'live' ? '<span class="st live">● LIVE</span>' : g.status === 'final' ? '<span class="st final">FINAL' + (g.tieBreak ? ' · tie → higher seed' : '') + '</span>' : '<span class="st">NOT STARTED</span>'; }
   function seedOf(t, w) { if (!t || w <= 13) return ''; return w >= 15 && t.eliteSeed ? '#' + t.eliteSeed : t.divSeed ? '#' + t.divSeed : ''; }
@@ -111,6 +117,14 @@
   }
 
   function renderMatchups() {
+    listProj = true;
+    try { return renderMatchupsList(); } finally { listProj = false; }
+  }
+  function renderMatchupsList() {
+    if (B.weekStatus(data, viewWeek) !== 'final' && B.MV.X.proj[viewWeek] === undefined && !projLoading[viewWeek]) {
+      const pw = viewWeek; projLoading[pw] = true;
+      B.MV.loadWeek(pw).then(() => { projLoading[pw] = false; if (!MV && tab === 'matchups') render(); });
+    }
     const w = viewWeek, st = B.weekStatus(data, w);
     let h = `<div class="weeknav"><button class="iconbtn" id="wprev" aria-label="Previous week">‹</button><b>Week ${w}</b><button class="iconbtn" id="wnext" aria-label="Next week">›</button></div>`;
     h += `<p class="hint" style="text-align:center">${esc(roundOfWeek(w))} · ${st === 'live' ? 'live' : st === 'final' ? 'final' : 'not started'}</p>`;
@@ -244,18 +258,23 @@
     const pre = B.MV.projPts(week, id, scoringOf(team));
     return B.MV.liveProj(week, id, B.MV.norm(pinfo(id)[2] || id), act, scoringOf(team), pre);
   }
-  // Team projected total = best-ball optimal lineup chosen on LIVE projected points (same slot rules),
-  // so a bench player can be projected into the lineup. Displayed starters stay the optimal lineup on ACTUAL points (matches the score).
-  function projTotal(team, week) {
+  // Max-projection lineup: best-ball optimal lineup chosen on LIVE projected points (same slot rules), so a bench player with a
+  // higher live projection is projected into the lineup. Returns { lp, o } (o arranged for display) or null if projections aren't loaded.
+  function projLineup(team, week) {
     const e = B.weekEntry(data, team, week);
     if (!e || !B.MV.X.proj[week]) return null;
     const lg = data.leagues[team.leagueId].league; if (!lg) return null;
-    const lp = {}; let missing = false;
-    (e.players || []).forEach((id) => { const v = liveP(team, week, id); if (v == null) missing = true; lp[id] = v || 0; });
-    if (missing) return null;
+    const lp = {};
+    // A player with no Sleeper projection counts 0, so one missing projection never hides the whole team projection.
+    (e.players || []).forEach((id) => { const v = liveP(team, week, id); lp[id] = v == null ? 0 : v; });
     const posOf = (id) => { const p = players[id]; return p && p[1] ? String(p[1]).split('/') : []; };
     const o = B.optimalLineup({ players: e.players, players_points: lp }, lg.roster_positions, posOf);
-    return Math.round(o.total * 100) / 100;
+    return { lp, o: B.arrangeSlots(o, posOf) };
+  }
+  // Team projected total = the highest projected total over all eligible lineups (the max-projection lineup's total).
+  function projTotal(team, week) {
+    const pl = projLineup(team, week);
+    return pl ? Math.round(pl.o.total * 100) / 100 : null;
   }
 
   function playerBlock(team, week, id, side, started) {
@@ -298,7 +317,12 @@
   function renderMV() {
     const { week, a, b } = MV;
     const st = B.weekStatus(data, week);
-    const la = lineupOf(a, week), lb = b ? lineupOf(b, week) : null;
+    // Weeks not final: show the max-projection lineup (starters/bench picked by live projected points), so the lineup on screen
+    // is the one behind the header projection. Final weeks keep the optimal lineup on actual points (matches the official score).
+    const useProj = st !== 'final';
+    const view = (t) => { const base = lineupOf(t, week); if (!useProj) return base; const pl = projLineup(t, week); return pl ? { e: base.e, o: pl.o, proj: true } : base; };
+    const la = view(a), lb = b ? view(b) : null;
+    const projView = !!(la.proj || (lb && lb.proj));
     const sa = st === 'upcoming' ? null : B.weekScore(data, a, week), sb = b && st !== 'upcoming' ? B.weekScore(data, b, week) : null;
     const pa = projTotal(a, week), pb = b ? projTotal(b, week) : null;
     const started = st !== 'upcoming';
@@ -339,7 +363,7 @@
         }
         h += s + '</div>';
       }
-      h += `<p class="hint" style="margin-top:10px">Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh. Grey numbers under players are Sleeper's pregame projections (Rotowire, scored with this league's scoring); for players still playing or not started they are live projections. The header projection is live: finished players count their actual points, others their live or remaining projection, using the best projected lineup. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;
+      h += `<p class="hint" style="margin-top:10px">${projView ? 'Starters are the lineup with the highest projected points (best ball, picked on live projections), recomputed on every refresh.' : 'Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh.'} Grey numbers under players are Sleeper's pregame projections (Rotowire, scored with this league's scoring); for players still playing or not started they are live projections. The header projection is live: finished players count their actual points, others their live or remaining projection, using the lineup with the highest projected total. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;
     }
     h += `</div>`;
     return h;
