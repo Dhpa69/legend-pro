@@ -34,7 +34,9 @@
   }
 
   function weekEntry(data, team, w) {
-    const ms = data.leagues[team.leagueId] && data.leagues[team.leagueId].matchups[w];
+    const o = official();
+    const fr = o && o.matchups && o.matchups[team.leagueId] && o.matchups[team.leagueId][w];
+    const ms = fr || (data.leagues[team.leagueId] && data.leagues[team.leagueId].matchups[w]);
     if (!ms) return null;
     return ms.find((m) => m.roster_id === team.rosterId) || null;
   }
@@ -62,14 +64,20 @@
     return root.BBL.optimalLineup(e, lg.roster_positions, posFn);
   }
 
+  // Official lock: window.BBL_OFFICIAL = { through: N, matchups: { [lid]: { [week]: [...] } } } (official.js).
+  // Weeks <= through are final even if Sleeper's state still shows that week, and they use the frozen snapshot.
+  const official = () => root.BBL_OFFICIAL || null;
+  function officialThrough() { const o = official(); return o && Number(o.through) ? Number(o.through) : 0; }
   function currentWeek(state) {
     if (!state) return 1;
     if (String(state.season) !== '2026' || state.season_type === 'off') return 99; // season over
     if (state.season_type === 'post') return 99;
-    return Number(state.week) || 1;
+    const w = Number(state.week) || 1;
+    return w <= officialThrough() ? officialThrough() + 1 : w; // locked week is over: move on to the next week
   }
   // 'final' | 'live' | 'upcoming'
   function weekStatus(data, w) {
+    if (w <= officialThrough()) return 'final';
     const cur = currentWeek(data.state);
     if (w < cur) return 'final';
     if (w > cur) return 'upcoming';
@@ -89,7 +97,8 @@
       if (!d) continue;
       for (let w = 1; w <= REG_LAST; w++) {
         if (weekStatus(data, w) === 'upcoming') continue;
-        const ms = d.matchups[w] || [];
+        const o = official();
+        const ms = (o && o.matchups && o.matchups[L.id] && o.matchups[L.id][w]) || d.matchups[w] || [];
         const groups = {};
         ms.forEach((m) => { if (m.matchup_id != null) (groups[m.matchup_id] = groups[m.matchup_id] || []).push(m); });
         Object.values(groups).forEach((g) => {
@@ -187,7 +196,7 @@
     return { teams, byDiv, bracket: br, week: currentWeek(data.state) };
   }
 
-  root.BBL = { optimalFor, LEAGUES, REG_LAST, ROUND_NAMES, ELITE_RESEED_INCLUDE_WEEK14, compute, weekStatus, weekEntry, weekScore, currentWeek, ptsOf, key };
+  root.BBL = { officialThrough, optimalFor, LEAGUES, REG_LAST, ROUND_NAMES, ELITE_RESEED_INCLUDE_WEEK14, compute, weekStatus, weekEntry, weekScore, currentWeek, ptsOf, key };
   if (typeof module !== 'undefined') module.exports = root.BBL;
 })(typeof window !== 'undefined' ? window : globalThis);
 
