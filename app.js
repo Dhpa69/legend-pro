@@ -271,6 +271,24 @@
     const o = B.optimalLineup({ players: e.players, players_points: lp }, lg.roster_positions, posOf);
     return { lp, o: B.arrangeSlots(o, posOf) };
   }
+  // Displayed lineup for weeks not final: optimal best-ball lineup on ACTUAL points first, ties broken by highest live projected
+  // points. Before kickoff (all actual 0) this is exactly the highest-projected lineup; once a player scores he moves up, so the
+  // displayed starters' actual points equal the live team score, while unplayed slots still show the highest-projected players.
+  // Slot pts / total stay actual points. Returns null if projections aren't loaded (caller falls back to the actual lineup).
+  function liveLineup(team, week) {
+    const pl = projLineup(team, week);
+    const e = B.weekEntry(data, team, week);
+    if (!pl || !e) return null;
+    const lg = data.leagues[team.leagueId].league; if (!lg) return null;
+    const slots = lg.roster_positions.filter((x) => !['BN', 'IR', 'TAXI'].includes(x));
+    const posOf = (id) => { // same unknown-position fallback as B.optimalFor
+      const p = players[id]; if (p && p[1]) return String(p[1]).split('/').filter(Boolean);
+      const i = (e.starters || []).indexOf(id);
+      return i >= 0 && slots[i] ? (slots[i] === 'SUPER_FLEX' ? ['QB'] : slots[i] === 'FLEX' || slots[i] === 'WRRB_FLEX' || slots[i] === 'REC_FLEX' ? ['WR'] : [slots[i]]) : [];
+    };
+    const o = B.optimalLineupLex({ players: e.players, players_points: e.players_points || {} }, lg.roster_positions, posOf, pl.lp);
+    return B.arrangeSlots(o, posOf);
+  }
   // Team projected total = the highest projected total over all eligible lineups (the max-projection lineup's total).
   function projTotal(team, week) {
     const pl = projLineup(team, week);
@@ -317,10 +335,10 @@
   function renderMV() {
     const { week, a, b } = MV;
     const st = B.weekStatus(data, week);
-    // Weeks not final: show the max-projection lineup (starters/bench picked by live projected points), so the lineup on screen
-    // is the one behind the header projection. Final weeks keep the optimal lineup on actual points (matches the official score).
+    // Weeks not final: starters = optimal on ACTUAL points, ties broken by live projection (see liveLineup), so players move up
+    // as they score while unplayed slots show the highest-projected players. Final weeks keep the optimal lineup on actual points.
     const useProj = st !== 'final';
-    const view = (t) => { const base = lineupOf(t, week); if (!useProj) return base; const pl = projLineup(t, week); return pl ? { e: base.e, o: pl.o, proj: true } : base; };
+    const view = (t) => { const base = lineupOf(t, week); if (!useProj) return base; const o = liveLineup(t, week); return o ? { e: base.e, o, proj: true } : base; };
     const la = view(a), lb = b ? view(b) : null;
     const projView = !!(la.proj || (lb && lb.proj));
     const sa = st === 'upcoming' ? null : B.weekScore(data, a, week), sb = b && st !== 'upcoming' ? B.weekScore(data, b, week) : null;
@@ -363,7 +381,7 @@
         }
         h += s + '</div>';
       }
-      h += `<p class="hint" style="margin-top:10px">${projView ? 'Starters are the lineup with the highest projected points (best ball, picked on live projections), recomputed on every refresh.' : 'Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh.'} Grey numbers under players are Sleeper's pregame projections (Rotowire, scored with this league's scoring); for players still playing or not started they are live projections. The header projection is live: finished players count their actual points, others their live or remaining projection, using the lineup with the highest projected total. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;
+      h += `<p class="hint" style="margin-top:10px">${projView ? 'Starters update live as players score actual points (best ball, highest actual points first), and the highest projections fill the slots of players who have not played, recomputed on every refresh.' : 'Starters are the auto-picked optimal best-ball lineup, recomputed on every refresh.'} Grey numbers under players are Sleeper's pregame projections (Rotowire, scored with this league's scoring); for players still playing or not started they are live projections. The header projection is live: finished players count their actual points, others their live or remaining projection, using the lineup with the highest projected total. "Projected share" is each team's share of the two projected totals, not a true win probability.</p>`;
     }
     h += `</div>`;
     return h;

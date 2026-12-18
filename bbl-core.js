@@ -242,8 +242,47 @@
     const total = Math.round(slotPlayer.reduce((a, p) => a + (p ? p.pts : 0), 0) * 100) / 100;
     return { slots: slots.map((s, i) => ({ slot: s, id: slotPlayer[i] ? slotPlayer[i].id : null, pts: slotPlayer[i] ? slotPlayer[i].pts : null })), bench: players.filter((p) => !used.has(p.id)).sort((a, b) => b.pts - a.pts), total };
   }
+  // Lexicographic best-ball lineup: maximise the ACTUAL points total first, then break ties by the highest tie-break total
+  // (live projected points). Same min-cost max-flow as optimalLineup, but path distances are pairs (actual, tie) compared
+  // lexicographically and exactly, so no scaling can trade actual points for projections. Slot pts and total stay ACTUAL points.
+  function optimalLineupLex(entry, rosterPositions, posOf, tiePts) {
+    const slots = (rosterPositions || []).filter((s) => !BENCH.includes(s));
+    const ids = (entry && entry.players) || [];
+    const pp = (entry && entry.players_points) || {};
+    const tp = tiePts || {};
+    const players = ids.map((id) => ({ id, pts: Number(pp[id] || 0), tie: Number(tp[id] || 0), pos: posOf(id) || [] }));
+    const n = players.length, S = slots.length;
+    const N = n + S + 2, src = 0, sink = N - 1;
+    const g = Array.from({ length: N }, () => []);
+    const add = (u, v, cap, c1, c2) => { g[u].push({ v, cap, c1, c2, rev: g[v].length }); g[v].push({ v: u, cap: 0, c1: -c1, c2: -c2, rev: g[u].length - 1 }); };
+    for (let i = 0; i < n; i++) add(src, 1 + i, 1, 0, 0);
+    for (let s = 0; s < S; s++) add(1 + n + s, sink, 1, 0, 0);
+    for (let i = 0; i < n; i++) for (let s = 0; s < S; s++) if (eligible(slots[s], players[i].pos)) add(1 + i, 1 + n + s, 1, -players[i].pts, -players[i].tie);
+    // tiny tolerance only absorbs floating-point noise (points are hundredths), never a real points difference
+    const EPS = 1e-9;
+    const less = (a1, a2, b1, b2) => a1 < b1 - EPS || (Math.abs(a1 - b1) <= EPS && a2 < b2 - EPS);
+    for (let it = 0; it < S; it++) {
+      const d1 = Array(N).fill(Infinity), d2 = Array(N).fill(Infinity), inq = Array(N).fill(false), pe = Array(N).fill(null), pv = Array(N).fill(-1);
+      d1[src] = 0; d2[src] = 0; const q = [src]; inq[src] = true;
+      while (q.length) {
+        const u = q.shift(); inq[u] = false;
+        g[u].forEach((e, ei) => {
+          if (e.cap > 0 && less(d1[u] + e.c1, d2[u] + e.c2, d1[e.v], d2[e.v])) { d1[e.v] = d1[u] + e.c1; d2[e.v] = d2[u] + e.c2; pe[e.v] = ei; pv[e.v] = u; if (!inq[e.v]) { inq[e.v] = true; q.push(e.v); } }
+        });
+      }
+      if (!isFinite(d1[sink])) break;
+      for (let v = sink; v !== src; v = pv[v]) { const e = g[pv[v]][pe[v]]; e.cap--; g[v][e.rev].cap++; }
+    }
+    const slotPlayer = Array(S).fill(null);
+    for (let i = 0; i < n; i++) g[1 + i].forEach((e) => { if (e.v >= 1 + n && e.v <= n + S && e.cap === 0) slotPlayer[e.v - 1 - n] = players[i]; });
+    const used = new Set(slotPlayer.filter(Boolean).map((p) => p.id));
+    const total = Math.round(slotPlayer.reduce((a, p) => a + (p ? p.pts : 0), 0) * 100) / 100;
+    const tieTotal = Math.round(slotPlayer.reduce((a, p) => a + (p ? p.tie : 0), 0) * 100) / 100;
+    return { slots: slots.map((s, i) => ({ slot: s, id: slotPlayer[i] ? slotPlayer[i].id : null, pts: slotPlayer[i] ? slotPlayer[i].pts : null, tie: slotPlayer[i] ? slotPlayer[i].tie : null })), bench: players.filter((p) => !used.has(p.id)).sort((a, b) => b.pts - a.pts || b.tie - a.tie), total, tieTotal };
+  }
   root.BBL.optimalLineup = optimalLineup; root.BBL.SLOT_ELIG = SLOT_ELIG;
-})(typeof window !== 'undefined' ? window : globalThis);
+
+  root.BBL.optimalLineupLex = optimalLineupLex;})(typeof window !== 'undefined' ? window : globalThis);
 
 /* Display-only slot arrangement (Dhaval: "the WRT position should be the lowest value of the RB or WR").
    The set of starters and the total are unchanged; only which slot each starter is shown in changes.
@@ -255,7 +294,7 @@
   B.arrangeSlots = function (o, posOf) {
     if (!o || !o.slots) return o;
     const slots = o.slots;
-    const players = slots.filter((s) => s.id).map((s) => ({ id: s.id, pts: s.pts == null ? 0 : s.pts, pos: posOf(s.id) || [] }));
+    const players = slots.filter((s) => s.id).map((s) => ({ id: s.id, pts: s.pts == null ? 0 : s.pts, tie: s.tie == null ? 0 : s.tie, pos: posOf(s.id) || [] }));
     const ded = [], flex = [];
     slots.forEach((s, i) => (FLEX.includes(s.slot) ? flex : ded).push(i));
     // dedicated slots: most restrictive first
@@ -263,10 +302,11 @@
     const elig = (slot, p) => { const ok = B.SLOT_ELIG[slot] || [slot]; return p.pos.some((q) => ok.includes(q)); };
     const out = slots.map((s) => ({ slot: s.slot, id: null, pts: null }));
     const used = new Set();
-    const byPtsDesc = (a, b) => b.pts - a.pts;
+    // highest actual first; equal actual points -> highest projected (tie) first, so unplayed players sort below live scorers
+    const byPtsDesc = (a, b) => b.pts - a.pts || b.tie - a.tie;
     for (const i of ded) {
       const c = players.filter((p) => !used.has(p.id) && elig(slots[i].slot, p)).sort(byPtsDesc)[0];
-      if (c) { used.add(c.id); out[i] = { slot: slots[i].slot, id: c.id, pts: c.pts }; }
+      if (c) { used.add(c.id); out[i] = { slot: slots[i].slot, id: c.id, pts: c.pts, ...(c.tie ? { tie: c.tie } : {}) }; }
     }
     // flex slots: remaining players, lowest first into the most flexible? assign remaining (lowest last) keeping eligibility
     const rest = players.filter((p) => !used.has(p.id)).sort((a, b) => b.pts - a.pts); // highest first
@@ -284,7 +324,7 @@
     if (!res) { // fallback: keep original assignment
       return o;
     }
-    for (const i of flex) if (res[i]) out[i] = { slot: slots[i].slot, id: res[i].id, pts: res[i].pts };
+    for (const i of flex) if (res[i]) out[i] = { slot: slots[i].slot, id: res[i].id, pts: res[i].pts, ...(res[i].tie ? { tie: res[i].tie } : {}) };
     // any dedicated slot left empty but originally filled -> fallback
     if (out.some((s, i) => slots[i].id && !s.id)) return o;
     return { ...o, slots: out };
